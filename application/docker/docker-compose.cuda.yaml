@@ -50,3 +50,4 @@ services:
     privileged: true
     devices:
       - /dev:/dev
+    shm_size: "2gb"
