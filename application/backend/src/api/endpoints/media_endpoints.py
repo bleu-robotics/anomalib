@@ -33,9 +33,14 @@ async def get_media_list(
     project_id: Annotated[UUID, Depends(get_project_id)],
     limit: Annotated[int, Depends(PaginationLimit())],
     offset: Annotated[int, Query(ge=0)] = 0,
+    is_anomalous: Annotated[
+        bool | None, Query(description="Only return anomalous (true) or normal (false) images. Returns all if omitted.")
+    ] = None,
 ) -> MediaList:
     """Endpoint to get list of all media"""
-    return await media_service.get_media_list(project_id=project_id, limit=limit, offset=offset)
+    return await media_service.get_media_list(
+        project_id=project_id, limit=limit, offset=offset, is_anomalous=is_anomalous
+    )
 
 
 @media_router.get(
@@ -128,6 +133,7 @@ async def capture_image(
     project_id: Annotated[UUID, Depends(get_project_id)],
     file: Annotated[UploadFile, Depends(MediaRestValidator.validate_image_file)],
     background_tasks: BackgroundTasks,
+    is_anomalous: Annotated[bool, Query(description="Whether the image shows an anomalous part")] = False,
 ) -> Media:
     """Endpoint to capture an image"""
     image_bytes = await file.read()
@@ -137,7 +143,7 @@ async def capture_image(
     media = await media_service.upload_image(
         project_id=project_id,
         image=image_bytes,
-        is_anomalous=False,
+        is_anomalous=is_anomalous,
         extension=extension,
         size=file.size,
     )

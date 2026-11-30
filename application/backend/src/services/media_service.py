@@ -27,11 +27,12 @@ class MediaService:
         return f"thumb_{media_id}.png"
 
     @staticmethod
-    async def get_media_list(project_id: UUID, limit: int, offset: int) -> MediaList:
+    async def get_media_list(project_id: UUID, limit: int, offset: int, is_anomalous: bool | None = None) -> MediaList:
+        extra_filters = {} if is_anomalous is None else {"is_anomalous": is_anomalous}
         async with get_async_db_session_ctx() as session:
             repo = MediaRepository(session, project_id=project_id)
-            total = await repo.get_all_count()
-            items = await repo.get_all_pagination(limit=limit, offset=offset)
+            total = await repo.get_all_count(extra_filters=extra_filters)
+            items = await repo.get_all_pagination(limit=limit, offset=offset, extra_filters=extra_filters)
         return MediaList(
             media=items,
             pagination=Pagination(

@@ -5,8 +5,8 @@ import { useQueryState } from 'nuqs';
 
 import { useGetMediaItems } from './use-get-media-items.hook';
 
-export const useSelectedMediaItem = () => {
-    const { mediaItems, isFetchingNextPage, hasNextPage, fetchNextPage } = useGetMediaItems();
+export const useSelectedMediaItem = (isAnomalous: boolean) => {
+    const { mediaItems, isFetchingNextPage, hasNextPage, fetchNextPage } = useGetMediaItems(isAnomalous);
     const [selectedMediaItemId, setSelectedMediaItemId] = useQueryState('selectedMediaItemId');
 
     const selectedMediaItem = mediaItems.find((item) => item.id === selectedMediaItemId);

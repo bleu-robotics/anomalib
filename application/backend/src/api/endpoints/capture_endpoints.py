@@ -5,7 +5,7 @@ import queue
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 
 from api.dependencies import get_media_service, get_project_id, get_scheduler
 from api.endpoints import API_PREFIX
@@ -35,6 +35,7 @@ async def capture(
     project_id: Annotated[UUID, Depends(get_project_id)],
     scheduler: Annotated[Scheduler, Depends(get_scheduler)],
     background_tasks: BackgroundTasks,
+    is_anomalous: Annotated[bool, Query(description="Whether the image shows an anomalous part")] = False,
 ) -> Media:
     """Endpoint to capture an image"""
     try:
@@ -48,7 +49,7 @@ async def capture(
     media = await media_service.upload_image(
         project_id=project_id,
         image=stream_data.frame_data,
-        is_anomalous=False,
+        is_anomalous=is_anomalous,
         extension=".png",
     )
 

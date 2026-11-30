@@ -3,21 +3,15 @@
 
 import { Suspense } from 'react';
 
-import { $api } from '@anomalib-studio/api';
-import { useProjectIdentifier } from '@anomalib-studio/hooks';
 import { Button, Content, ContextualHelp, DialogTrigger, Flex, Heading, Text } from '@geti-ui/ui';
 
+import { useMediaCount } from '../../dataset/hooks/use-media-count.hook';
 import { REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING } from '../../dataset/utils';
 import { pluralize } from '../../utils';
 import { TrainModelDialog } from '../train-model-dialog.component';
 
 const useTrainingButtonStatus = () => {
-    const { projectId } = useProjectIdentifier();
-    const { data } = $api.useQuery('get', '/api/projects/{project_id}/images', {
-        params: { path: { project_id: projectId }, query: { limit: 1, offset: 0 } },
-    });
-
-    const uploadedNormalImages = data?.pagination.total ?? data?.media.length ?? 0;
+    const uploadedNormalImages = useMediaCount(false) ?? 0;
     const missingNormalImages = Math.max(
         0,
         REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING - uploadedNormalImages

@@ -39,7 +39,7 @@ describe('useSelectedMediaItem', () => {
 
         vi.mocked(useQueryState).mockReturnValue([props?.selectedMediaItem ?? null, vi.fn()]);
 
-        renderHook(() => useSelectedMediaItem());
+        renderHook(() => useSelectedMediaItem(false));
     };
 
     it('does not fetch next page when selectedMediaItemId is null', () => {

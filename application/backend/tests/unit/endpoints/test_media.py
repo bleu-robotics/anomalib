@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi import status
 
-from api.dependencies import get_media_service
+from api.dependencies import get_media_service, get_scheduler
 from main import app
 from pydantic_models import Media, MediaList
 from pydantic_models.base import Pagination
@@ -45,7 +45,9 @@ def test_get_media_list_empty(fxt_client, fxt_media_service):
     response = fxt_client.get(f"/api/projects/{project_id}/images")
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["media"] == []
-    fxt_media_service.get_media_list.assert_called_once_with(project_id=project_id, limit=20, offset=0)
+    fxt_media_service.get_media_list.assert_called_once_with(
+        project_id=project_id, limit=20, offset=0, is_anomalous=None
+    )
 
 
 def test_get_media_list(fxt_client, fxt_media_service, fxt_media):
@@ -58,7 +60,58 @@ def test_get_media_list(fxt_client, fxt_media_service, fxt_media):
     response = fxt_client.get(f"/api/projects/{project_id}/images")
     assert response.status_code == status.HTTP_200_OK
     assert len(response.json()["media"]) == 1
-    fxt_media_service.get_media_list.assert_called_once_with(project_id=project_id, limit=20, offset=0)
+    fxt_media_service.get_media_list.assert_called_once_with(
+        project_id=project_id, limit=20, offset=0, is_anomalous=None
+    )
+
+
+@pytest.mark.parametrize("is_anomalous", [True, False])
+def test_get_media_list_filtered_by_label(fxt_client, fxt_media_service, is_anomalous):
+    project_id = uuid4()
+    fxt_media_service.get_media_list.return_value = MediaList(
+        media=[],
+        pagination=Pagination(offset=0, limit=20, count=0, total=0),
+    )
+
+    response = fxt_client.get(f"/api/projects/{project_id}/images", params={"is_anomalous": is_anomalous})
+
+    assert response.status_code == status.HTTP_200_OK
+    fxt_media_service.get_media_list.assert_called_once_with(
+        project_id=project_id, limit=20, offset=0, is_anomalous=is_anomalous
+    )
+
+
+@pytest.mark.parametrize(
+    "params, is_anomalous", [({}, False), ({"is_anomalous": True}, True), ({"is_anomalous": False}, False)]
+)
+def test_upload_image_label(fxt_client, fxt_media_service, fxt_media, params, is_anomalous):
+    """Uploaded images are normal unless stated otherwise."""
+    fxt_media_service.upload_image.return_value = fxt_media
+
+    response = fxt_client.post(
+        f"/api/projects/{fxt_media.project_id}/images",
+        params=params,
+        files={"file": ("image.png", b"image", "image/png")},
+    )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert fxt_media_service.upload_image.call_args.kwargs["is_anomalous"] is is_anomalous
+
+
+@pytest.mark.parametrize("params, is_anomalous", [({}, False), ({"is_anomalous": True}, True)])
+def test_capture_label(fxt_client, fxt_media_service, fxt_media, params, is_anomalous):
+    """Captured frames are normal unless stated otherwise."""
+    fxt_media_service.upload_image.return_value = fxt_media
+    scheduler = MagicMock()
+    app.dependency_overrides[get_scheduler] = lambda: scheduler
+
+    try:
+        response = fxt_client.get(f"/api/projects/{fxt_media.project_id}/capture", params=params)
+    finally:
+        del app.dependency_overrides[get_scheduler]
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert fxt_media_service.upload_image.call_args.kwargs["is_anomalous"] is is_anomalous
 
 
 def test_get_media_thumbnail_success(fxt_client, fxt_media_service, tmp_path):

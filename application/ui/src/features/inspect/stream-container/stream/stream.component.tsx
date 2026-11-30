@@ -108,11 +108,11 @@ export const Stream = () => {
         },
     });
 
-    const handleCaptureFrame = async () => {
+    const handleCaptureFrame = async (isAnomalous: boolean) => {
         setHasCaptureAnimation(true);
 
         await captureImageMutation.mutateAsync({
-            params: { path: { project_id: projectId } },
+            params: { path: { project_id: projectId }, query: { is_anomalous: isAnomalous } },
         });
     };
 
@@ -162,9 +162,18 @@ export const Stream = () => {
             </ZoomTransform>
 
             {status === 'connected' && (
-                <Button onPress={handleCaptureFrame} variant='primary' UNSAFE_className={classes.captureButton}>
-                    Capture
-                </Button>
+                <Flex gap='size-200'>
+                    <Button
+                        onPress={() => handleCaptureFrame(false)}
+                        variant='primary'
+                        UNSAFE_className={classes.captureButton}
+                    >
+                        Capture normal
+                    </Button>
+                    <Button onPress={() => handleCaptureFrame(true)} variant='negative'>
+                        Capture anomalous
+                    </Button>
+                </Flex>
             )}
         </Flex>
     );

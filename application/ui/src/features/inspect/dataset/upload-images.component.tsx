@@ -9,9 +9,14 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { useUploadStatus } from '../footer/status-bar/adapters/use-upload-status';
 import { TrainModelButton } from '../train-model/train-model-button/train-model-button.component';
+import { getMediaCountOptions } from './hooks/use-media-count.hook';
 import { REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING } from './utils';
 
-export const UploadImages = () => {
+interface UploadImagesProps {
+    isAnomalous: boolean;
+}
+
+export const UploadImages = ({ isAnomalous }: UploadImagesProps) => {
     const { projectId } = useProjectIdentifier();
     const queryClient = useQueryClient();
     const { startUpload, incrementProgress } = useUploadStatus();
@@ -29,7 +34,7 @@ export const UploadImages = () => {
             formData.append('file', file);
 
             return captureImageMutation.mutateAsync({
-                params: { path: { project_id: projectId } },
+                params: { path: { project_id: projectId }, query: { is_anomalous: isAnomalous } },
                 body: formData,
             });
         });
@@ -40,9 +45,14 @@ export const UploadImages = () => {
             params: { path: { project_id: projectId } },
         });
         await queryClient.invalidateQueries({ queryKey: imagesOptions.queryKey });
-        const images = await queryClient.ensureQueryData(imagesOptions);
 
-        if (images.media.length >= REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING) {
+        if (isAnomalous) {
+            return;
+        }
+
+        const images = await queryClient.fetchQuery(getMediaCountOptions(projectId, false));
+
+        if (images.pagination.total >= REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING) {
             toast({
                 title: 'Train',
                 type: 'info',
@@ -62,7 +72,7 @@ export const UploadImages = () => {
 
     return (
         <FileTrigger allowsMultiple onSelect={captureImages}>
-            <Button variant='secondary'>Upload images</Button>
+            <Button variant='secondary'>{isAnomalous ? 'Upload anomalous images' : 'Upload normal images'}</Button>
         </FileTrigger>
     );
 };
