@@ -33,6 +33,7 @@ from services import ResourceNotFoundError
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.exceptions import DeviceNotFoundError, ResourceType
 from services.system_service import SystemService
+from utils.cuda_inferencer import CudaInferencer
 
 DEFAULT_DEVICE = "CPU"
 
@@ -247,8 +248,8 @@ class ModelService:
         return export_zip_path
 
     @classmethod
-    async def load_inference_model(cls, model: Model, device: str | None = None) -> OpenVINOInferencer:
-        """Load a model for inference using the anomalib OpenVINO inferencer.
+    async def load_inference_model(cls, model: Model, device: str | None = None) -> OpenVINOInferencer | CudaInferencer:
+        """Load a model for inference, with PyTorch on CUDA devices and with OpenVINO otherwise.
 
         Args:
             model: The model to load
@@ -258,9 +259,16 @@ class ModelService:
             raise NotImplementedError(f"Model format {model.format} is not supported for inference at this moment.")
 
         model_bin_repo = ModelBinaryRepository(project_id=model.project_id, model_id=model.id)
-        model_path = model_bin_repo.get_weights_file_path(name="model.xml")
         device_name = device or DEFAULT_DEVICE
         try:
+            if CudaInferencer.is_cuda_device(device_name):
+                return await asyncio.to_thread(
+                    CudaInferencer,
+                    architecture=model.architecture,
+                    ckpt_path=model_bin_repo.get_weights_file_path(name=os.path.join("checkpoint", "model.ckpt")),
+                    device=device_name,
+                )
+            model_path = model_bin_repo.get_weights_file_path(name="model.xml")
             return await asyncio.to_thread(
                 OpenVINOInferencer,
                 path=model_path,
@@ -277,7 +285,7 @@ class ModelService:
         cls,
         model: Model,
         image_bytes: bytes,
-        cached_models: dict[UUID, OpenVINOInferencer] | None = None,
+        cached_models: dict[UUID, OpenVINOInferencer | CudaInferencer] | None = None,
         device: str | None = None,
     ) -> PredictionResponse:
         """Run prediction on an image using the specified model.
@@ -316,7 +324,7 @@ class ModelService:
         return PredictionResponse(**response_data)
 
     @staticmethod
-    def _run_prediction_pipeline(inference_model: OpenVINOInferencer, image_bytes: bytes) -> dict:
+    def _run_prediction_pipeline(inference_model: OpenVINOInferencer | CudaInferencer, image_bytes: bytes) -> dict:
         """Run the complete prediction pipeline in a single thread."""
         # Process image
         npd = np.frombuffer(image_bytes, np.uint8)

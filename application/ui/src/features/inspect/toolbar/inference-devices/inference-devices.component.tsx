@@ -3,15 +3,14 @@ import { useEffect, useState } from 'react';
 import { $api } from '@anomalib-studio/api';
 import { useProjectIdentifier } from '@anomalib-studio/hooks';
 import { toast } from '@anomalib-studio/toast';
-import { Content, ContextualHelp, Heading, Item, Key, Picker, Text } from '@geti-ui/ui';
+import { Item, Key, Picker } from '@geti-ui/ui';
 import { usePipeline } from 'src/hooks/use-pipeline.hook';
 
-import { getDeviceLabel } from '../../train-model/utils/device-metadata';
+import { getDeviceKey, getDeviceLabel } from '../../train-model/utils/device-metadata';
 
 /**
- * Find the openvino_name that matches the pipeline's inference_device value.
- * The backend stores inference_device in uppercase (e.g. "CPU", "GPU.0"),
- * and openvino_name uses the same convention, so we compare case-insensitively.
+ * Find the option that matches the pipeline's inference_device value.
+ * The backend stores inference_device in uppercase (e.g. "CPU", "GPU.0", "CUDA-0"), so we compare case-insensitively.
  */
 const findMatchingKey = (
     pipelineDevice: string | null | undefined,
@@ -25,7 +24,6 @@ const findMatchingKey = (
 
 export const InferenceDevices = () => {
     const { data: inferenceDevices } = $api.useSuspenseQuery('get', '/api/system/devices/inference');
-    const { data: trainingDevices } = $api.useSuspenseQuery('get', '/api/system/devices/training');
     const { data: pipeline } = usePipeline();
     const { projectId } = useProjectIdentifier();
 
@@ -33,13 +31,11 @@ export const InferenceDevices = () => {
     const [optimisticKey, setOptimisticKey] = useState<Key | null>(null);
 
     const options = inferenceDevices.map((device) => {
-        const id = device.openvino_name;
+        // CUDA devices are not supported by OpenVINO: they run inference with PyTorch
+        const id = device.openvino_name ?? getDeviceKey(device);
         const label = getDeviceLabel(device);
         return { id, label };
     });
-
-    // Check if NVIDIA GPUs are available for training but absent from inference
-    const hasNvidiaTrainingDevices = trainingDevices.some((d) => d.type === 'cuda');
 
     // Derive selected key from pipeline config; use optimistic override during mutation
     const derivedKey = findMatchingKey(pipeline.inference_device, options);
@@ -89,19 +85,6 @@ export const InferenceDevices = () => {
             items={options}
             onSelectionChange={handleChange}
             selectedKey={selectedKey}
-            contextualHelp={
-                hasNvidiaTrainingDevices ? (
-                    <ContextualHelp variant='info'>
-                        <Heading>NVIDIA GPUs</Heading>
-                        <Content>
-                            <Text>
-                                NVIDIA GPUs are available for training but are not supported for inference. Inference
-                                uses OpenVINO, which supports CPU and Intel GPU/NPU devices.
-                            </Text>
-                        </Content>
-                    </ContextualHelp>
-                ) : undefined
-            }
         >
             {(item) => <Item>{item.label}</Item>}
         </Picker>

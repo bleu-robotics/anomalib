@@ -12,6 +12,8 @@ from anomalib.deploy import OpenVINOInferencer
 from pydantic_models import PredictionLabel
 from repositories import ModelRepository
 from services import ModelService
+from services.exceptions import DeviceNotFoundError
+from utils.cuda_inferencer import CudaInferencer
 
 
 @pytest.fixture
@@ -204,6 +206,34 @@ class TestModelService:
                     device="CPU",
                     config={ov_hints.performance_mode: ov_hints.PerformanceMode.LATENCY},
                 )
+
+    @pytest.mark.parametrize("device", ["CUDA-0", "cuda"])
+    def test_load_inference_model_on_cuda(self, fxt_model_service, fxt_model, device):
+        """The checkpoint is loaded with PyTorch on CUDA devices, instead of the OpenVINO export."""
+        with (
+            patch("services.model_service.ModelBinaryRepository") as mock_bin_repo_class,
+            patch("services.model_service.asyncio.to_thread") as mock_to_thread,
+        ):
+            mock_bin_repo_class.return_value.get_weights_file_path.side_effect = lambda name: f"/path/to/{name}"
+
+            asyncio.run(fxt_model_service.load_inference_model(fxt_model, device))
+
+            mock_to_thread.assert_called_once_with(
+                CudaInferencer,
+                architecture=fxt_model.architecture,
+                ckpt_path="/path/to/checkpoint/model.ckpt",
+                device=device,
+            )
+
+    def test_load_inference_model_on_missing_cuda_device(self, fxt_model_service, fxt_model):
+        """A CUDA device that does not exist is reported, so that the default device can be used."""
+        with (
+            patch("services.model_service.ModelBinaryRepository"),
+            patch("services.model_service.asyncio.to_thread", side_effect=RuntimeError("invalid device ordinal")),
+            patch("services.model_service.SystemService.is_device_supported_for_inference", return_value=False),
+            pytest.raises(DeviceNotFoundError),
+        ):
+            asyncio.run(fxt_model_service.load_inference_model(fxt_model, "CUDA-7"))
 
     def test_load_inference_model_unsupported_format(self, fxt_model_service, fxt_model):
         """Test loading inference model with unsupported format."""
