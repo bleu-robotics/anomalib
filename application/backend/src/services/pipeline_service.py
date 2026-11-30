@@ -54,10 +54,20 @@ class PipelineService:
         return pipeline
 
     async def update_pipeline(self, project_id: UUID, partial_config: dict) -> Pipeline:
-        """Update an existing pipeline."""
+        """Update an existing pipeline.
+
+        Connecting a source to an idle pipeline also activates it if no other pipeline is active, so that the source can
+        be previewed and captured before a model is available.
+        """
         async with get_async_db_session_ctx() as session:
             pipeline = await self.get_pipeline_by_id(project_id, session)
             repo = PipelineRepository(session)
+            if (
+                partial_config.get("source_id")
+                and pipeline.status == PipelineStatus.IDLE
+                and await repo.get_active_pipeline() is None
+            ):
+                partial_config = {"status": PipelineStatus.ACTIVE} | partial_config
             updated = await repo.update(pipeline, partial_config)
             await session.commit()
             # notify source changes

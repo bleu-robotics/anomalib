@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { getMockedMetrics } from 'mocks/mock-metrics';
+import { HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { SchemaPipeline } from 'src/api/openapi-spec';
 import { http } from 'src/api/utils';
@@ -17,6 +18,26 @@ vi.mock('../../../components/stream/stream-connection-provider', () => ({
 }));
 
 describe('StreamContainer', () => {
+    const mockPipelineActions = (activateStatus: 204 | 409 = 204) => {
+        const activateSpy = vi.fn();
+        const runSpy = vi.fn();
+
+        server.use(
+            http.post('/api/projects/{project_id}/pipeline:activate', ({ params }) => {
+                activateSpy(params.project_id);
+                return activateStatus === 204
+                    ? new HttpResponse(null, { status: 204 })
+                    : HttpResponse.json({}, { status: 409 });
+            }),
+            http.post('/api/projects/{project_id}/pipeline:run', () => {
+                runSpy();
+                return new HttpResponse(null, { status: 204 });
+            })
+        );
+
+        return { activateSpy, runSpy };
+    };
+
     const renderApp = ({
         streamConfig = {},
         pipelineConfig = {},
@@ -75,8 +96,26 @@ describe('StreamContainer', () => {
             expect(mockedStart).toHaveBeenCalled();
         });
 
-        it('does not start the stream when there is no active project', async () => {
+        it('activates the project before starting the stream when there is no active project', async () => {
             const mockedStart = vi.fn();
+            const { activateSpy, runSpy } = mockPipelineActions();
+
+            renderApp({
+                streamConfig: { status: 'idle', start: mockedStart },
+                pipelineConfig: { status: 'idle', model: undefined },
+                hasActiveProject: false,
+            });
+
+            await userEvent.click(await screen.findByRole('button', { name: /Start stream/i }));
+
+            await waitFor(() => expect(mockedStart).toHaveBeenCalledTimes(1));
+            expect(activateSpy).toHaveBeenCalledWith('123');
+            expect(runSpy).not.toHaveBeenCalled();
+        });
+
+        it('does not start the stream when the project cannot be activated', async () => {
+            const mockedStart = vi.fn();
+            const { activateSpy } = mockPipelineActions(409);
 
             renderApp({
                 streamConfig: { status: 'idle', start: mockedStart },
@@ -84,11 +123,29 @@ describe('StreamContainer', () => {
                 hasActiveProject: false,
             });
 
-            const button = await screen.findByRole('button', { name: /Start stream/i });
-            await userEvent.click(button);
+            await userEvent.click(await screen.findByRole('button', { name: /Start stream/i }));
 
+            await waitFor(() => expect(activateSpy).toHaveBeenCalled());
+            expect(await screen.findByRole('button', { name: /Start stream/i })).toBeEnabled();
             expect(mockedStart).not.toHaveBeenCalled();
         });
+    });
+
+    it('reconnects the preview of a project without a model', async () => {
+        const mockedStart = vi.fn();
+        const mockedStop = vi.fn();
+        const { runSpy } = mockPipelineActions();
+
+        renderApp({
+            streamConfig: { status: 'disconnected', start: mockedStart, stop: mockedStop },
+            pipelineConfig: { status: 'active', model: undefined },
+        });
+
+        await userEvent.click(await screen.findByRole('button', { name: /Reconnect stream/i }));
+
+        await waitFor(() => expect(mockedStart).toHaveBeenCalledTimes(1));
+        expect(mockedStop).toHaveBeenCalledTimes(1);
+        expect(runSpy).not.toHaveBeenCalled();
     });
 
     it('renders stream while connecting', async () => {

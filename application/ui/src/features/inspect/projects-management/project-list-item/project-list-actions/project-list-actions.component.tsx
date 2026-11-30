@@ -24,7 +24,11 @@ export const ProjectActions = ({ projectId, projectName, isLastProject, onRename
 
     const deleteProjectMutation = $api.useMutation('delete', '/api/projects/{project_id}', {
         meta: {
-            invalidates: [['get', '/api/projects']],
+            invalidates: [
+                ['get', '/api/projects'],
+                // The deleted project may have been the active one
+                ['get', '/api/active-pipeline'],
+            ],
         },
     });
 

@@ -20,7 +20,8 @@ export const TogglePipelineButton = () => {
     });
 
     const isPending = disablePipelineMutation.isPending || activateAndRunPipeline.isPending;
-    const isPipelineEnabled = pipelineQuery.data?.status === 'running' || pipelineQuery.data?.status === 'active';
+    // An active pipeline that is not running only previews its source, without inference
+    const isPipelineEnabled = pipelineQuery.data?.status === 'running';
 
     const handleToggle = async () => {
         if (isPipelineEnabled) {
