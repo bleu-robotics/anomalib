@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
+from multiprocessing.queues import Queue as QueueClass
 from multiprocessing.synchronize import Event as EventClass
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -33,7 +34,7 @@ from services import ResourceNotFoundError
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.exceptions import DeviceNotFoundError, ResourceType
 from services.system_service import SystemService
-from utils.cuda_inferencer import CudaInferencer
+from utils.cuda_inferencer import CudaInferencer, release_cuda_memory
 
 DEFAULT_DEVICE = "CPU"
 
@@ -59,8 +60,13 @@ class ModelService:
     to maintain event loop responsiveness.
     """
 
-    def __init__(self, mp_model_reload_event: EventClass | None = None) -> None:
+    def __init__(
+        self,
+        mp_model_reload_event: EventClass | None = None,
+        mp_model_unload_queue: QueueClass | None = None,
+    ) -> None:
         self._mp_model_reload_event = mp_model_reload_event
+        self._mp_model_unload_queue = mp_model_unload_queue
 
     def activate_model(self) -> None:
         """Notify workers to (re)load the active model.
@@ -74,6 +80,22 @@ class ModelService:
         except Exception as e:
             # Best-effort signaling; avoid bubbling up to API layer
             logger.debug(f"Failed to signal model reload event: {e}")
+
+    def unload_model(
+        self, model_id: UUID, cached_models: dict[UUID, OpenVINOInferencer | CudaInferencer] | None = None
+    ) -> None:
+        """Unload a model from memory, in this process and in the inference worker.
+
+        Does nothing if the model is not loaded. The model is loaded again the next time it is used.
+
+        Args:
+            model_id: ID of the model to unload
+            cached_models: Models loaded in this process
+        """
+        if cached_models is not None and cached_models.pop(model_id, None) is not None:
+            release_cuda_memory()
+        if self._mp_model_unload_queue is not None:
+            self._mp_model_unload_queue.put(model_id)
 
     @staticmethod
     async def create_model(model: Model) -> Model:

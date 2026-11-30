@@ -76,6 +76,30 @@ class TestModelService:
         service.activate_model()
         fxt_mp_event.set.assert_called_once()
 
+    def test_unload_model(self):
+        """The model is unloaded in this process and in the inference worker."""
+        model_id, other_id = uuid4(), uuid4()
+        cached_models = {model_id: MagicMock(), other_id: MagicMock()}
+        unload_queue = MagicMock()
+
+        with patch("services.model_service.release_cuda_memory") as mock_release:
+            ModelService(mp_model_unload_queue=unload_queue).unload_model(model_id, cached_models)
+
+        assert list(cached_models) == [other_id]
+        mock_release.assert_called_once()
+        unload_queue.put.assert_called_once_with(model_id)
+
+    def test_unload_model_not_loaded_in_this_process(self):
+        """The model may only be loaded in the inference worker."""
+        unload_queue = MagicMock()
+        model_id = uuid4()
+
+        with patch("services.model_service.release_cuda_memory") as mock_release:
+            ModelService(mp_model_unload_queue=unload_queue).unload_model(model_id, {})
+
+        mock_release.assert_not_called()
+        unload_queue.put.assert_called_once_with(model_id)
+
     def test_create_model(self, fxt_model_service, fxt_model_repository, fxt_model):
         """Test creating a model."""
         fxt_model_repository.save.return_value = fxt_model

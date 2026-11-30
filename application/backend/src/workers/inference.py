@@ -26,6 +26,7 @@ from services import ModelService
 from services.exceptions import DeviceNotFoundError
 from services.metrics_service import MetricsService
 from services.model_service import LoadedModel
+from utils.cuda_inferencer import release_cuda_memory
 from utils.visualization import Visualizer
 from workers.base import BaseProcessWorker
 
@@ -35,12 +36,14 @@ class InferenceWorker(BaseProcessWorker):
 
     ROLE = "Inference"
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
+        *,
         frame_queue: mp.Queue,
         pred_queue: mp.Queue,
         stop_event: EventClass,
         model_reload_event: EventClass,
+        model_unload_queue: mp.Queue,
         shm_name: str,
         shm_lock: Lock,
         logger_: loguru.Logger | None = None,
@@ -49,6 +52,7 @@ class InferenceWorker(BaseProcessWorker):
         self._frame_queue = frame_queue
         self._pred_queue = pred_queue
         self._model_reload_event = model_reload_event
+        self._model_unload_queue = model_unload_queue
         self._shm_name = shm_name
         self._shm_lock = shm_lock
 
@@ -151,6 +155,21 @@ class InferenceWorker(BaseProcessWorker):
                 except Exception as e:
                     logger.error(f"Failed to reload model '{self._loaded_model.name}': {e}", exc_info=True)
                     # Leave cache empty; next predict will attempt to load again
+
+    def _handle_model_unload(self) -> None:
+        """Unload the models requested since the last call from memory."""
+        has_unloaded_models = False
+        while True:
+            try:
+                model_id = self._model_unload_queue.get_nowait()
+            except std_queue.Empty:
+                break
+            if self._cached_models.pop(model_id, None) is not None:
+                has_unloaded_models = True
+                logger.info(f"Unloaded inference model ({model_id}) from memory")
+
+        if has_unloaded_models:
+            release_cuda_memory()
 
     async def _get_next_frame(self) -> StreamData | None:
         """Retrieve the next frame from the queue."""
@@ -259,6 +278,9 @@ class InferenceWorker(BaseProcessWorker):
 
         try:
             while not self.should_stop():
+                # Before pulling a frame, so that models can be unloaded while there is no stream
+                self._handle_model_unload()
+
                 # Pull next frame
                 stream_data = await self._get_next_frame()
                 if stream_data is None:

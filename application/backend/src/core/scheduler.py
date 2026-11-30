@@ -37,6 +37,8 @@ class Scheduler(metaclass=Singleton):
         self.mp_stop_event = mp.Event()
         # Event to signal that the model has to be reloaded
         self.mp_model_reload_event = mp.Event()
+        # Queue for the IDs of the models to unload from the memory of the inference worker
+        self.mp_model_unload_queue: mp.Queue = mp.Queue()
         # Condition variable to notify processes about configuration updates
         self.mp_config_changed_condition = mp.Condition()
 
@@ -79,6 +81,7 @@ class Scheduler(metaclass=Singleton):
             pred_queue=self.pred_queue,
             stop_event=self.mp_stop_event,
             model_reload_event=self.mp_model_reload_event,
+            model_unload_queue=self.mp_model_unload_queue,
             shm_name=self.shm_metrics.name,
             shm_lock=self.shm_metrics_lock,
             logger_=logger.bind(worker=InferenceWorker.__name__),
@@ -164,7 +167,11 @@ class Scheduler(metaclass=Singleton):
 
     def _cleanup_queues(self) -> None:
         """Final queue cleanup"""
-        for q, name in [(self.frame_queue, "frame_queue"), (self.pred_queue, "pred_queue")]:
+        for q, name in [
+            (self.frame_queue, "frame_queue"),
+            (self.pred_queue, "pred_queue"),
+            (self.mp_model_unload_queue, "model_unload_queue"),
+        ]:
             if q is not None:
                 try:
                     # https://runebook.dev/en/articles/python/library/multiprocessing/multiprocessing.Queue.close

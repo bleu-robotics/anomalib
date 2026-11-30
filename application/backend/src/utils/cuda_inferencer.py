@@ -1,5 +1,6 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
+import gc
 import re
 from pathlib import Path
 
@@ -10,6 +11,14 @@ from anomalib.models import _get_model_class_by_name  # noqa: PLC2701 - same loo
 from torchvision.transforms.v2.functional import to_dtype, to_image
 
 CUDA_DEVICE_PATTERN = re.compile(r"cuda(?:-(\d+))?", re.IGNORECASE)
+
+
+def release_cuda_memory() -> None:
+    """Give the GPU memory of models that are no longer referenced back to the system."""
+    # Reference cycles would otherwise keep a model in memory until the next garbage collection
+    gc.collect()
+    if torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
 
 
 class CudaInferencer:

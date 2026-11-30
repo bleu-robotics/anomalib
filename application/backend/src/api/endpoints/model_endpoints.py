@@ -12,7 +12,7 @@ from api.media_rest_validator import MediaRestValidator
 from exceptions import ResourceNotFoundException
 from pydantic_models import Model, ModelList, PredictionResponse
 from pydantic_models.model import ExportParameters
-from services import ModelService
+from services import ModelService, PipelineService
 from services.exceptions import DeviceNotFoundError
 
 model_api_prefix_url = project_api_prefix_url + "/{project_id}/models"
@@ -84,12 +84,43 @@ async def predict(
     },
 )
 async def delete_model(
+    request: Request,
     model_service: Annotated[ModelService, Depends(get_model_service)],
     project_id: Annotated[UUID, Depends(get_project_id)],
     model_id: Annotated[UUID, Depends(get_model_id)],
 ) -> None:
     """Delete a model and any exported artifacts."""
     await model_service.delete_model(project_id=project_id, model_id=model_id)
+    model_service.unload_model(model_id, request.app.state.active_models)
+
+
+@model_router.post(
+    "/{model_id}:unload",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_204_NO_CONTENT: {"description": "Model unloaded, or not loaded in the first place"},
+        status.HTTP_400_BAD_REQUEST: {"description": "Invalid model ID"},
+        status.HTTP_404_NOT_FOUND: {"description": "Model not found"},
+        status.HTTP_409_CONFLICT: {"description": "Model is being used by the running pipeline"},
+    },
+)
+async def unload_model(
+    request: Request,
+    model_service: Annotated[ModelService, Depends(get_model_service)],
+    project_id: Annotated[UUID, Depends(get_project_id)],
+    model_id: Annotated[UUID, Depends(get_model_id)],
+) -> None:
+    """Unload a model from the memory of the inference device. It is loaded again the next time it is used."""
+    if await model_service.get_model_by_id(project_id=project_id, model_id=model_id) is None:
+        raise ResourceNotFoundException(resource_id=model_id, resource_name="model")
+
+    pipeline = await PipelineService.get_active_pipeline()
+    if pipeline is not None and pipeline.status.is_running and pipeline.model and pipeline.model.id == model_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The model is being used by the running pipeline. Activate another model before unloading it.",
+        )
+    model_service.unload_model(model_id, request.app.state.active_models)
 
 
 @model_router.post(

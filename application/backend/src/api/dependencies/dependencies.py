@@ -43,8 +43,11 @@ async def get_scheduler(request: Request) -> Scheduler:
 
 
 async def get_model_service(scheduler: Annotated[Scheduler, Depends(get_scheduler)]) -> ModelService:
-    """Provides a ModelService with access to the model reload event"""
-    return ModelService(mp_model_reload_event=scheduler.mp_model_reload_event)
+    """Provides a ModelService with access to the model reload event and unload queue"""
+    return ModelService(
+        mp_model_reload_event=scheduler.mp_model_reload_event,
+        mp_model_unload_queue=scheduler.mp_model_unload_queue,
+    )
 
 
 @lru_cache
