@@ -31,6 +31,7 @@ from services.job_service import JobService
 from services.system_service import SystemService
 from settings import Settings, get_settings
 from utils.callbacks import AnomalibStudioProgressCallback, ProgressSyncParams
+from utils.model_variants import resolve_model_variant
 
 settings: Settings = get_settings()
 
@@ -249,9 +250,11 @@ class TrainingService:
         datamodule = TrainingService._create_datamodule(name, dataset_root, use_real_anomalies)
 
         # Initialize anomalib model and engine
+        anomalib_model_name, model_args = resolve_model_variant(model.architecture)
         anomalib_model = get_model(
-            model=model.architecture,
+            model=anomalib_model_name,
             evaluator=TrainingService._create_evaluator(use_real_anomalies),
+            **model_args,
         )
 
         tensorboard = AnomalibTensorBoardLogger(save_dir=global_log_config.tensorboard_log_path, name=name)

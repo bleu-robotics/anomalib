@@ -55,6 +55,17 @@
   parameters: 147
   supported: true
 
+# Dinomaly with the context-aware recentering of Dinomaly2, see `utils/model_variants.py`
+- id: dinomaly2
+  name: Dinomaly2
+  description: Dinomaly with the context-aware recentering of Dinomaly2, which conditions the reconstruction on the content of the whole image. Single images only.
+  family: [reconstruction, student_teacher]
+  recommended: false
+  license: Apache-2.0
+  docs_url: https://arxiv.org/abs/2510.17611
+  parameters: 147
+  supported: true
+
 # =============================================================================
 # Memory Bank
 # =============================================================================

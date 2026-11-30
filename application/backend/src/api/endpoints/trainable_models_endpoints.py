@@ -11,6 +11,7 @@ from loguru import logger
 
 from api.endpoints import API_PREFIX
 from pydantic_models import TrainableModel, TrainableModelList
+from utils.model_variants import resolve_model_variant
 
 router = APIRouter(prefix=f"{API_PREFIX}/trainable-models", tags=["Trainable Models"])
 
@@ -49,7 +50,7 @@ def _load_model_metadata() -> TrainableModelList:
             continue
 
         model_id = m.get("id", "")
-        if model_id not in available_models:
+        if resolve_model_variant(model_id)[0] not in available_models:
             logger.warning(f"Model '{model_id}' from metadata not found in anomalib.models.list_models()")
             continue
 

@@ -22,3 +22,12 @@ def test_list_trainable_models_recommended_first(fxt_client):
         first_non_recommended_idx = next(i for i, m in enumerate(models) if not m["recommended"])
         last_recommended_idx = max(i for i, m in enumerate(models) if m["recommended"])
         assert last_recommended_idx < first_non_recommended_idx
+
+
+def test_list_trainable_models_variants(fxt_client):
+    """Variants of a model are listed, along with the model itself."""
+    _load_model_metadata.cache_clear()
+
+    models = {m["id"] for m in fxt_client.get("/api/trainable-models").json()["trainable_models"]}
+
+    assert {"dinomaly", "dinomaly2"} <= models

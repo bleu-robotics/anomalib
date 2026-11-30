@@ -427,6 +427,24 @@ class TestTrainingService:
 
         assert result is None
 
+    def test_train_model_variant(self, fxt_model, fxt_mock_anomalib_components, fxt_mock_binary_repos):
+        """Variants are trained as the anomalib model they are based on, with their own arguments."""
+        fxt_model.architecture = "dinomaly2"
+
+        with (
+            patch.object(TrainingService, "_compute_export_size", return_value=123),
+            patch.object(TrainingService, "_move_artifact"),
+            patch("services.training_service.Path.mkdir"),
+        ):
+            TrainingService._train_model(
+                fxt_model, synchronization_parameters=ProgressSyncParams(), dataset_root="/tmp/dataset", max_epochs=1
+            )
+
+        fxt_mock_anomalib_components["get_model"].assert_called_once_with(
+            model="dinomaly", evaluator=ANY, use_context_recentering=True
+        )
+        assert fxt_model.architecture == "dinomaly2"
+
     @pytest.mark.parametrize("n_anomalous", [None, 0, 1])
     def test_create_datamodule_without_enough_anomalous_images(self, tmp_path, n_anomalous):
         """Synthetic anomalies are used when there are not enough real ones."""

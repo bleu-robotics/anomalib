@@ -10,6 +10,8 @@ from anomalib.data import ImageBatch, NumpyImageBatch
 from anomalib.models import _get_model_class_by_name  # noqa: PLC2701 - same lookup as `get_model`, which training uses
 from torchvision.transforms.v2.functional import to_dtype, to_image
 
+from utils.model_variants import resolve_model_variant
+
 CUDA_DEVICE_PATTERN = re.compile(r"cuda(?:-(\d+))?", re.IGNORECASE)
 
 
@@ -37,7 +39,10 @@ class CudaInferencer:
         self.device = device
         self._torch_device = self.parse_device(device)
         # Checkpoints are loaded with `weights_only=True`, i.e. without executing code from the file
-        model = _get_model_class_by_name(architecture).load_from_checkpoint(ckpt_path, map_location=self._torch_device)
+        anomalib_model_name, _ = resolve_model_variant(architecture)
+        model = _get_model_class_by_name(anomalib_model_name).load_from_checkpoint(
+            ckpt_path, map_location=self._torch_device
+        )
         self.model = model.eval().to(self._torch_device)
 
     @staticmethod

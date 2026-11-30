@@ -35,6 +35,7 @@ from services.dataset_snapshot_service import DatasetSnapshotService
 from services.exceptions import DeviceNotFoundError, ResourceType
 from services.system_service import SystemService
 from utils.cuda_inferencer import CudaInferencer, release_cuda_memory
+from utils.model_variants import resolve_model_variant
 
 DEFAULT_DEVICE = "CPU"
 
@@ -248,7 +249,8 @@ class ModelService:
         """Run the export process in a separate thread."""
         # Setup engine
         engine = Engine()
-        model_module = get_model(architecture)
+        anomalib_model_name, _ = resolve_model_variant(architecture)
+        model_module = get_model(anomalib_model_name)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
