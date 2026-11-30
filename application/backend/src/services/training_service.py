@@ -17,13 +17,12 @@ from anomalib.metrics import AUROC, F1Score
 from anomalib.metrics.evaluator import Evaluator
 from anomalib.models import get_model
 from anomalib.utils.path import resolve_versioned_path
-from lightning.pytorch.callbacks import EarlyStopping
 from loguru import logger
 from pydantic import ValidationError
 
 from core.logging.utils import CaptureOutput
 from pydantic_models import Job, JobStatus, JobType, Model
-from pydantic_models.job import RotationAugmentation, TrainJobPayload
+from pydantic_models.job import RotationAugmentation, TrainingOptions, TrainJobPayload
 from repositories.binary_repo import ModelBinaryRepository
 from services import ModelService
 from services.dataset_snapshot_service import DatasetSnapshotService
@@ -33,6 +32,7 @@ from settings import Settings, get_settings
 from utils.callbacks import AnomalibStudioProgressCallback, ProgressSyncParams
 from utils.model_variants import resolve_model_variant
 from utils.rotation_folder import RotationFolder
+from utils.validation_callbacks import ValidationCallbacks
 
 settings: Settings = get_settings()
 
@@ -143,7 +143,7 @@ class TrainingService:
                     synchronization_parameters=synchronization_parameters,
                     max_epochs=max_epochs,
                     dataset_root=dataset_root,
-                    rotation=payload.rotation,
+                    options=payload,
                 )
 
             if synchronization_parameters.cancel_training_event.is_set():
@@ -182,8 +182,9 @@ class TrainingService:
             if job_ is not None and job_.is_running:
                 logger.success(f"Successfully trained model: `{model_name}`")
                 details = [f"Augmented with {payload.rotation}."] if payload.rotation else []
-                if synchronization_parameters.test_summary:
-                    details.append(synchronization_parameters.test_summary)
+                details.extend(
+                    filter(None, [synchronization_parameters.training_summary, synchronization_parameters.test_summary])
+                )
                 await job_service.update_job_status(
                     job_id=job.id,
                     status=JobStatus.COMPLETED,
@@ -210,14 +211,14 @@ class TrainingService:
 
     @staticmethod
     @CaptureOutput()
-    def _train_model(  # noqa: PLR0915, PLR0912
+    def _train_model(  # noqa: PLR0915, PLR0912, PLR0914
         model: Model,
         synchronization_parameters: ProgressSyncParams,
         dataset_root: str,
         max_epochs: int,
         device_type: str | None = None,
         device_index: int | None = None,
-        rotation: RotationAugmentation | None = None,
+        options: TrainingOptions = TrainingOptions(),
     ) -> Model | None:
         """Execute CPU-intensive model training using anomalib.
 
@@ -231,7 +232,7 @@ class TrainingService:
             dataset_root: Path to the temporary folder containing the extracted dataset
             device_type: Device type, e.g. 'cpu', 'xpu', 'cuda'
             device_index: Device index, e.g. 0, 1 (None for CPU/MPS/NPU)
-            rotation: Rotated copies to add to the dataset, if any
+            options: Options of the training
 
         Returns:
             Model: Trained model with updated export_path and is_ready=True
@@ -254,7 +255,7 @@ class TrainingService:
 
         logger.info(f"Training from temp folder: {dataset_root}")
         use_real_anomalies = TrainingService._has_enough_anomalous_images(dataset_root)
-        datamodule = TrainingService._create_datamodule(name, dataset_root, use_real_anomalies, rotation)
+        datamodule = TrainingService._create_datamodule(name, dataset_root, use_real_anomalies, options.rotation)
 
         # Initialize anomalib model and engine
         anomalib_model_name, model_args = resolve_model_variant(model.architecture)
@@ -274,6 +275,13 @@ class TrainingService:
 
         work_dir = settings.data_dir / f"train-workspace-{model.id}"
 
+        # Pixel-level scores need masks, which only synthetic anomalies have
+        validation_callbacks = ValidationCallbacks(
+            options,
+            monitor="image_AUROC" if use_real_anomalies else "pixel_AUROC",
+            patience=IMAGE_AUROC_PATIENCE if use_real_anomalies else PIXEL_AUROC_PATIENCE,
+        )
+
         try:
             engine = Engine(
                 default_root_dir=work_dir,
@@ -282,9 +290,7 @@ class TrainingService:
                 max_epochs=max_epochs,
                 callbacks=[
                     AnomalibStudioProgressCallback(synchronization_parameters),
-                    EarlyStopping(monitor="image_AUROC", mode="max", patience=IMAGE_AUROC_PATIENCE)
-                    if use_real_anomalies
-                    else EarlyStopping(monitor="pixel_AUROC", mode="max", patience=PIXEL_AUROC_PATIENCE),
+                    *validation_callbacks.callbacks,
                 ],
                 **kwargs,
             )
@@ -292,6 +298,8 @@ class TrainingService:
             # Execute training and export
             export_format = ExportType.OPENVINO
             engine.fit(model=anomalib_model, datamodule=datamodule)
+            validation_callbacks.restore_best_weights(anomalib_model)
+            synchronization_parameters.training_summary = validation_callbacks.summarize(max_epochs)
 
             # Find and set threshold metric
             for callback in engine.trainer.callbacks:  # type: ignore[attr-defined]

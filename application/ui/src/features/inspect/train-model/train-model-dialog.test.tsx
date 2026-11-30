@@ -41,8 +41,17 @@ const MULTI_XPU_DEVICES: MockDeviceInfo[] = [
 describe('TrainModelDialog', () => {
     const closeMock = vi.fn();
 
-    const renderDialog = ({ devices = DEFAULT_MOCK_DEVICES }: { devices?: MockDeviceInfo[] } = {}) => {
+    const renderDialog = ({
+        devices = DEFAULT_MOCK_DEVICES,
+        imageCounts = { normal: 36, anomalous: 11 },
+    }: { devices?: MockDeviceInfo[]; imageCounts?: { normal: number; anomalous: number } } = {}) => {
         server.use(
+            http.get('/api/projects/{project_id}/images', ({ request, response }) => {
+                const isAnomalous = new URL(request.url).searchParams.get('is_anomalous') === 'true';
+                const total = isAnomalous ? imageCounts.anomalous : imageCounts.normal;
+
+                return response(200).json({ media: [], pagination: { offset: 0, limit: 1, count: 0, total } });
+            }),
             http.get('/api/trainable-models', ({ response }) =>
                 response(200).json({ trainable_models: TRAINABLE_MODELS })
             ),
@@ -126,28 +135,63 @@ describe('TrainModelDialog', () => {
         });
     });
 
-    describe('Rotation augmentation', () => {
-        const trainWith = async (configure: () => Promise<void>) => {
-            const trainSpy = vi.fn();
-            renderDialog();
-            server.use(
-                http.post('/api/jobs:train', async ({ request, response }) => {
-                    trainSpy(await request.json());
-                    return response(200).json({ job_id: 'job-123' });
-                })
-            );
+    const trainWith = async (configure: () => Promise<void>) => {
+        const trainSpy = vi.fn();
+        renderDialog();
+        server.use(
+            http.post('/api/jobs:train', async ({ request, response }) => {
+                trainSpy(await request.json());
+                return response(200).json({ job_id: 'job-123' });
+            })
+        );
 
-            await userEvent.click(await screen.findByText('PatchCore'));
-            await configure();
-            await userEvent.click(screen.getByRole('button', { name: /start/i }));
+        await userEvent.click(await screen.findByText('PatchCore'));
+        await configure();
+        await userEvent.click(screen.getByRole('button', { name: /start/i }));
 
-            await waitFor(() => {
-                expect(trainSpy).toHaveBeenCalledTimes(1);
+        await waitFor(() => {
+            expect(trainSpy).toHaveBeenCalledTimes(1);
+        });
+
+        return trainSpy.mock.calls[0][0];
+    };
+
+    describe('Training length', () => {
+        it('stops early and keeps the last weights by default', async () => {
+            const body = await trainWith(async () => undefined);
+
+            expect(body).toMatchObject({ max_epochs: 200, early_stopping: true, keep_best_weights: false });
+        });
+
+        it('trains with the configured options', async () => {
+            const body = await trainWith(async () => {
+                await userEvent.click(screen.getByRole('switch', { name: /stop early/i }));
+                await userEvent.click(screen.getByRole('switch', { name: /keep the best weights/i }));
+
+                const maxEpochs = screen.getByRole('textbox', { name: /maximum epochs/i });
+                await userEvent.clear(maxEpochs);
+                await userEvent.type(maxEpochs, '76');
+                await userEvent.tab();
             });
 
-            return trainSpy.mock.calls[0][0];
-        };
+            expect(body).toMatchObject({ max_epochs: 76, early_stopping: false, keep_best_weights: true });
+        });
 
+        it.each([
+            { normal: 36, anomalous: 11, recommendation: 'Yours has 36 and 11: keep it off.' },
+            { normal: 500, anomalous: 11, recommendation: 'Yours has 500 and 11: keep it off.' },
+            { normal: 200, anomalous: 50, recommendation: 'Yours has 200 and 50: recommended.' },
+        ])(
+            'recommends keeping the best weights for large datasets only ($normal, $anomalous)',
+            async ({ normal, anomalous, recommendation }) => {
+                renderDialog({ imageCounts: { normal, anomalous } });
+
+                expect(await screen.findByText(new RegExp(recommendation))).toBeVisible();
+            }
+        );
+    });
+
+    describe('Rotation augmentation', () => {
         it('is disabled by default', async () => {
             const body = await trainWith(async () => undefined);
 

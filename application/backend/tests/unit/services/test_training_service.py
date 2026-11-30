@@ -9,15 +9,17 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
+from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.trainer.states import TrainerFn
 from PIL import Image
 from pydantic import ValidationError
 
 from pydantic_models import JobStatus
-from pydantic_models.job import RotationAugmentation, TrainJobPayload
+from pydantic_models.job import RotationAugmentation, TrainingOptions, TrainJobPayload
 from repositories.binary_repo import ImageBinaryRepository, ModelBinaryRepository
 from services import TrainingService
 from utils.callbacks import ProgressSyncParams
+from utils.validation_callbacks import BestModelCheckpoint
 
 
 def make_dataset(root: Path, n_normal: int, n_anomalous: int | None) -> None:
@@ -278,7 +280,7 @@ class TestTrainingService:
                 device_index=None,
                 dataset_root=None,
                 max_epochs=1,
-                rotation=None,
+                options=None,
             ):
                 model.export_path = "/path/to/model"
                 raise Exception("Training failed")
@@ -561,6 +563,38 @@ class TestTrainingService:
             assert callbacks[1].monitor == "pixel_AUROC"
             engine.test.assert_not_called()
             assert sync_params.test_summary is None
+
+    @pytest.mark.parametrize(
+        "options, expected",
+        [
+            (TrainingOptions(), [EarlyStopping]),
+            (TrainingOptions(early_stopping=False), []),
+            (TrainingOptions(keep_best_weights=True), [EarlyStopping, BestModelCheckpoint]),
+            (TrainingOptions(early_stopping=False, keep_best_weights=True), [BestModelCheckpoint]),
+        ],
+    )
+    def test_train_model_options(
+        self, tmp_path, fxt_model, fxt_mock_anomalib_components, fxt_mock_binary_repos, options, expected
+    ):
+        """Early stopping is on by default, and keeping the best weights is off."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=6)
+
+        with (
+            patch.object(TrainingService, "_compute_export_size", return_value=123),
+            patch.object(TrainingService, "_move_artifact"),
+            patch("services.training_service.Path.mkdir"),
+        ):
+            TrainingService._train_model(
+                fxt_model,
+                synchronization_parameters=ProgressSyncParams(),
+                dataset_root=str(tmp_path),
+                max_epochs=1,
+                options=options,
+            )
+
+        callbacks = fxt_mock_anomalib_components["engine_class"].call_args.kwargs["callbacks"]
+        assert [type(callback) for callback in callbacks[1:]] == expected
+        assert all(callback.monitor == "image_AUROC" for callback in callbacks[1:])
 
     def test_failing_test_does_not_discard_the_model(self, fxt_mock_anomalib_components):
         """A failure while testing is reported instead of raised."""

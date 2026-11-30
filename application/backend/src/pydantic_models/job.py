@@ -109,17 +109,28 @@ class RotationAugmentation(BaseModel):
         return f"{self.copies} rotated copies of every training image, within ±{self.max_angle:g}° of {centers}"
 
 
+class TrainingOptions(BaseModel):
+    """Options of a training that do not depend on the model."""
+
+    rotation: RotationAugmentation | None = Field(default=None, description="No rotated copies if null")
+    early_stopping: bool = Field(default=True, description="Stop when the validation score stops improving")
+    keep_best_weights: bool = Field(
+        default=False,
+        description="Keep the weights of the epoch with the best validation score instead of the last epoch. "
+        "Only recommended for large datasets: the best score is mostly luck with few validation images.",
+    )
+
+
 MAX_MODEL_NAME_LENGTH = 64
 MODEL_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
 
-class TrainJobPayload(BaseModel):
+class TrainJobPayload(TrainingOptions):
     project_id: UUID = Field(exclude=True)
     model_name: str
     device: TrainingDevice | None = Field(default=None)
     dataset_snapshot_id: str | None = Field(default=None)  # used because UUID is not JSON serializable
     max_epochs: int | None = Field(default=None, ge=1, le=10000)
-    rotation: RotationAugmentation | None = Field(default=None, description="No rotated copies if null")
 
     @field_validator("model_name")
     @classmethod
