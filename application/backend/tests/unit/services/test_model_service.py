@@ -1,6 +1,7 @@
 # Copyright (C) 2025-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ import numpy as np
 import openvino.properties.hint as ov_hints
 import pytest
 from anomalib.deploy import OpenVINOInferencer
+from PIL import Image
 
 from pydantic_models import PredictionLabel
 from repositories import ModelRepository
@@ -435,6 +437,24 @@ class TestModelService:
         assert result["label"] == PredictionLabel.ANOMALOUS
         assert result["score"] == 0.9
         assert isinstance(result["anomaly_map"], str)  # Should be base64 encoded
+
+    @pytest.mark.parametrize("mode", ["RGB", "RGBA"])
+    def test_run_prediction_pipeline_predicts_on_rgb(self, fxt_openvino_inferencer, mode):
+        """Models are trained on RGB images, so the colors of an uploaded image must not be swapped."""
+        color = (200, 100, 20)
+        image = Image.new(mode, (4, 4), color if mode == "RGB" else (*color, 255))
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        prediction = fxt_openvino_inferencer.predict.return_value
+        prediction.anomaly_map = np.zeros((1, 4, 4))
+        prediction.pred_label.item.return_value = 0
+        prediction.pred_score.item.return_value = 0.1
+
+        ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue())
+
+        predicted_image = fxt_openvino_inferencer.predict.call_args.args[0]
+        assert predicted_image.shape == (4, 4, 3)
+        assert tuple(predicted_image[0, 0]) == color
 
     @patch("services.model_service.cv2.imdecode")
     @patch("services.model_service.cv2.cvtColor")

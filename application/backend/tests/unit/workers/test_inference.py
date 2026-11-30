@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
 import queue
+from io import BytesIO
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from workers.inference import InferenceWorker
 
@@ -69,3 +72,12 @@ class TestInferenceWorkerUnload:
             asyncio.run(fxt_worker.run_loop())
 
         assert fxt_worker._cached_models == {}
+
+
+def test_encode_frame_keeps_colors(fxt_worker):
+    """Stream frames are RGB, like the images the models are trained on."""
+    frame = np.full((16, 16, 3), (200, 100, 20), dtype=np.uint8)
+
+    encoded = asyncio.run(fxt_worker._encode_frame(frame))
+
+    assert np.allclose(np.array(Image.open(BytesIO(encoded))), frame, atol=5)

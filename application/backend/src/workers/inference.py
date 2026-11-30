@@ -190,9 +190,9 @@ class InferenceWorker(BaseProcessWorker):
             logger.debug("Prediction queue is full (passthrough mode); dropping frame")
 
     async def _encode_frame(self, frame: np.ndarray) -> bytes | None:
-        """Encode frame to JPEG bytes for inference."""
+        """Encode RGB frame to JPEG bytes for inference."""
         try:
-            success, buf = cv2.imencode(".jpg", frame)
+            success, buf = cv2.imencode(".jpg", cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
             if not success:
                 logger.warning("Failed to encode frame; skipping")
                 return None
