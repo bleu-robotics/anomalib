@@ -126,6 +126,49 @@ describe('TrainModelDialog', () => {
         });
     });
 
+    describe('Rotation augmentation', () => {
+        const trainWith = async (configure: () => Promise<void>) => {
+            const trainSpy = vi.fn();
+            renderDialog();
+            server.use(
+                http.post('/api/jobs:train', async ({ request, response }) => {
+                    trainSpy(await request.json());
+                    return response(200).json({ job_id: 'job-123' });
+                })
+            );
+
+            await userEvent.click(await screen.findByText('PatchCore'));
+            await configure();
+            await userEvent.click(screen.getByRole('button', { name: /start/i }));
+
+            await waitFor(() => {
+                expect(trainSpy).toHaveBeenCalledTimes(1);
+            });
+
+            return trainSpy.mock.calls[0][0];
+        };
+
+        it('is disabled by default', async () => {
+            const body = await trainWith(async () => undefined);
+
+            expect(body.rotation).toBeNull();
+        });
+
+        it('trains with the configured rotations', async () => {
+            const body = await trainWith(async () => {
+                await userEvent.click(screen.getByRole('switch', { name: /rotated copies/i }));
+                await userEvent.click(screen.getByRole('checkbox', { name: /180°/ }));
+
+                const maxAngle = screen.getByRole('textbox', { name: /maximum angle/i });
+                await userEvent.clear(maxAngle);
+                await userEvent.type(maxAngle, '10');
+                await userEvent.tab();
+            });
+
+            expect(body.rotation).toEqual({ max_angle: 10, upside_down: true, copies: 8 });
+        });
+    });
+
     describe('Multi-device support', () => {
         it('shows distinct entries for multiple CUDA devices', async () => {
             renderDialog({ devices: MULTI_GPU_DEVICES });

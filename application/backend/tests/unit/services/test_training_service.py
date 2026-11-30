@@ -9,11 +9,12 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
+from lightning.pytorch.trainer.states import TrainerFn
 from PIL import Image
 from pydantic import ValidationError
 
 from pydantic_models import JobStatus
-from pydantic_models.job import TrainJobPayload
+from pydantic_models.job import RotationAugmentation, TrainJobPayload
 from repositories.binary_repo import ImageBinaryRepository, ModelBinaryRepository
 from services import TrainingService
 from utils.callbacks import ProgressSyncParams
@@ -277,6 +278,7 @@ class TestTrainingService:
                 device_index=None,
                 dataset_root=None,
                 max_epochs=1,
+                rotation=None,
             ):
                 model.export_path = "/path/to/model"
                 raise Exception("Training failed")
@@ -477,6 +479,46 @@ class TestTrainingService:
         for subset in ("train_data", "val_data", "test_data"):
             first, second = (set(getattr(d, subset).samples.image_path) for d in datamodules)
             assert first == second, "models trained on the same dataset must use the same split"
+
+    def test_create_datamodule_with_rotation(self, tmp_path):
+        """Copies are in the same set as their image, and the test set is made of captured images only."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=6)
+        rotation = RotationAugmentation(max_angle=15, upside_down=True, copies=4)
+
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), True, rotation)
+        datamodule.setup()
+        reference = TrainingService._create_datamodule("test", str(tmp_path), True)
+        reference.setup()
+
+        assert count_labels(datamodule.train_data) == (16 * 5, 0)
+        assert count_labels(datamodule.val_data) == (2 * 2, 3 * 2)
+        assert count_labels(datamodule.test_data) == (2, 3)
+        for subset in ("train_data", "val_data", "test_data"):
+            # Same split as without rotation, up to the copies
+            originals = {Path(path).stem.split("_")[0] for path in getattr(datamodule, subset).samples.image_path}
+            assert originals == {Path(path).stem for path in getattr(reference, subset).samples.image_path}
+        assert all(Path(path).exists() for path in datamodule.train_data.samples.image_path)
+
+    def test_create_datamodule_with_rotation_and_synthetic_anomalies(self, tmp_path):
+        """Only the training set gets copies when anomalies are synthetic."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=0)
+
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), False, RotationAugmentation(copies=2))
+        datamodule.setup()
+
+        assert count_labels(datamodule.train_data) == (8 * 3, 0)
+        assert count_labels(datamodule.val_data) == (4, 4)
+
+    def test_rotation_survives_setup_by_the_trainer(self, tmp_path):
+        """The trainer sets up the datamodule again: it must not lose or duplicate the copies."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=6)
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), True, RotationAugmentation(copies=2))
+
+        datamodule.setup()
+        datamodule.setup(TrainerFn.FITTING)
+        datamodule.setup(TrainerFn.TESTING)
+
+        assert count_labels(datamodule.train_data) == (16 * 3, 0)
 
     def test_minimum_anomalous_images_gives_both_labels_in_validation_and_test(self, tmp_path):
         """With the minimum number of anomalous images, neither validation nor test is left without any."""

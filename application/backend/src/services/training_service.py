@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from core.logging.utils import CaptureOutput
 from pydantic_models import Job, JobStatus, JobType, Model
-from pydantic_models.job import TrainJobPayload
+from pydantic_models.job import RotationAugmentation, TrainJobPayload
 from repositories.binary_repo import ModelBinaryRepository
 from services import ModelService
 from services.dataset_snapshot_service import DatasetSnapshotService
@@ -32,6 +32,7 @@ from services.system_service import SystemService
 from settings import Settings, get_settings
 from utils.callbacks import AnomalibStudioProgressCallback, ProgressSyncParams
 from utils.model_variants import resolve_model_variant
+from utils.rotation_folder import RotationFolder
 
 settings: Settings = get_settings()
 
@@ -142,6 +143,7 @@ class TrainingService:
                     synchronization_parameters=synchronization_parameters,
                     max_epochs=max_epochs,
                     dataset_root=dataset_root,
+                    rotation=payload.rotation,
                 )
 
             if synchronization_parameters.cancel_training_event.is_set():
@@ -179,11 +181,14 @@ class TrainingService:
             job_ = await job_service.get_job_by_id(job_id=job.id)
             if job_ is not None and job_.is_running:
                 logger.success(f"Successfully trained model: `{model_name}`")
+                details = [f"Augmented with {payload.rotation}."] if payload.rotation else []
+                if synchronization_parameters.test_summary:
+                    details.append(synchronization_parameters.test_summary)
                 await job_service.update_job_status(
                     job_id=job.id,
                     status=JobStatus.COMPLETED,
-                    message=f"Training completed successfully. {synchronization_parameters.test_summary}"
-                    if synchronization_parameters.test_summary
+                    message=" ".join(["Training completed successfully.", *details])
+                    if details
                     else "Training completed successfully",
                 )
             # Cleanup unused snapshot
@@ -212,6 +217,7 @@ class TrainingService:
         max_epochs: int,
         device_type: str | None = None,
         device_index: int | None = None,
+        rotation: RotationAugmentation | None = None,
     ) -> Model | None:
         """Execute CPU-intensive model training using anomalib.
 
@@ -225,6 +231,7 @@ class TrainingService:
             dataset_root: Path to the temporary folder containing the extracted dataset
             device_type: Device type, e.g. 'cpu', 'xpu', 'cuda'
             device_index: Device index, e.g. 0, 1 (None for CPU/MPS/NPU)
+            rotation: Rotated copies to add to the dataset, if any
 
         Returns:
             Model: Trained model with updated export_path and is_ready=True
@@ -247,7 +254,7 @@ class TrainingService:
 
         logger.info(f"Training from temp folder: {dataset_root}")
         use_real_anomalies = TrainingService._has_enough_anomalous_images(dataset_root)
-        datamodule = TrainingService._create_datamodule(name, dataset_root, use_real_anomalies)
+        datamodule = TrainingService._create_datamodule(name, dataset_root, use_real_anomalies, rotation)
 
         # Initialize anomalib model and engine
         anomalib_model_name, model_args = resolve_model_variant(model.architecture)
@@ -350,7 +357,9 @@ class TrainingService:
         return count >= MIN_ANOMALOUS_IMAGES
 
     @staticmethod
-    def _create_datamodule(name: str, dataset_root: str, use_real_anomalies: bool) -> Folder:
+    def _create_datamodule(
+        name: str, dataset_root: str, use_real_anomalies: bool, rotation: RotationAugmentation | None = None
+    ) -> Folder:
         """Create the datamodule, with real anomalous images when available and synthetic ones otherwise.
 
         Anomalous images are never part of the training set: they are only used for validation
@@ -367,13 +376,16 @@ class TrainingService:
                 "val_split_mode": ValSplitMode.FROM_TEST,
                 "seed": SPLIT_SEED,
             }
-        return Folder(
-            name=name,
-            normal_dir=os.path.join(dataset_root, "normal"),
-            train_batch_size=4,
-            eval_batch_size=4,
-            **kwargs,
-        )
+        kwargs |= {
+            "name": name,
+            "normal_dir": os.path.join(dataset_root, "normal"),
+            "train_batch_size": 4,
+            "eval_batch_size": 4,
+        }
+        if rotation is None:
+            return Folder(**kwargs)
+        logger.info(f"Using {rotation}")
+        return RotationFolder(rotation=rotation, rotated_dir=os.path.join(dataset_root, "rotated"), **kwargs)
 
     @staticmethod
     def _create_evaluator(use_real_anomalies: bool) -> Evaluator:

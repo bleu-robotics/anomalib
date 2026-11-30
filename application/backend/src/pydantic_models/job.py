@@ -97,6 +97,18 @@ class TrainingDevice(BaseModel):
         return index
 
 
+class RotationAugmentation(BaseModel):
+    """Rotated copies of the training images."""
+
+    max_angle: float = Field(default=15, gt=0, le=45, description="Maximum rotation, in degrees, in both directions")
+    upside_down: bool = Field(default=False, description="Whether parts can also be rotated by 180 degrees")
+    copies: int = Field(default=8, ge=1, le=32, description="Number of copies of every image")
+
+    def __str__(self) -> str:
+        centers = "0° and 180°" if self.upside_down else "0°"
+        return f"{self.copies} rotated copies of every training image, within ±{self.max_angle:g}° of {centers}"
+
+
 MAX_MODEL_NAME_LENGTH = 64
 MODEL_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
@@ -107,6 +119,7 @@ class TrainJobPayload(BaseModel):
     device: TrainingDevice | None = Field(default=None)
     dataset_snapshot_id: str | None = Field(default=None)  # used because UUID is not JSON serializable
     max_epochs: int | None = Field(default=None, ge=1, le=10000)
+    rotation: RotationAugmentation | None = Field(default=None, description="No rotated copies if null")
 
     @field_validator("model_name")
     @classmethod

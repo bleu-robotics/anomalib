@@ -1,6 +1,7 @@
 import { Suspense, useState } from 'react';
 
 import { $api } from '@anomalib-studio/api';
+import { SchemaRotationAugmentation } from '@anomalib-studio/api/spec';
 import { useProjectIdentifier } from '@anomalib-studio/hooks';
 import {
     Button,
@@ -19,6 +20,7 @@ import {
 import { useSearchParams } from 'react-router';
 import { toast as sonnerToast } from 'sonner';
 
+import { RotationAugmentation } from './rotation-augmentation.component';
 import { TrainableModelListBox } from './trainable-model-list-box/trainable-model-list-box.component';
 import { TrainingDevicePicker, useTrainingDevice } from './training-device-picker.component';
 import { getDeviceKey } from './utils/device-metadata';
@@ -34,6 +36,7 @@ export const TrainModelDialog = ({ close }: { close: () => void }) => {
 
     const { selectedDevice, setSelectedDevice, devices } = useTrainingDevice();
     const [selectedModel, setSelectedModel] = useState<string | null>(null);
+    const [rotation, setRotation] = useState<SchemaRotationAugmentation | null>(null);
 
     // Resolve selected key back to the full device object
     const selectedDeviceInfo = devices.find((d) => getDeviceKey(d) === selectedDevice);
@@ -48,6 +51,7 @@ export const TrainModelDialog = ({ close }: { close: () => void }) => {
                 project_id: projectId,
                 model_name: selectedModel,
                 device: { type: selectedDeviceInfo.type, index: selectedDeviceInfo.index },
+                rotation,
             },
         });
 
@@ -115,6 +119,12 @@ export const TrainModelDialog = ({ close }: { close: () => void }) => {
                                 onDeviceChange={setSelectedDevice}
                                 devices={devices}
                             />
+                        </Flex>
+                        <Flex direction='column' gap='size-150'>
+                            <Heading level={4} margin={0}>
+                                Augmentation
+                            </Heading>
+                            <RotationAugmentation rotation={rotation} onRotationChange={setRotation} />
                         </Flex>
                     </Flex>
                 </View>
