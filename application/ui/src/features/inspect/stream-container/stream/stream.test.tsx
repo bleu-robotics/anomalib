@@ -93,6 +93,30 @@ describe('Stream', () => {
         });
     });
 
+    describe('size', () => {
+        const setNaturalSize = (image: HTMLImageElement, width: number, height: number) => {
+            Object.defineProperty(image, 'naturalWidth', { value: width, configurable: true });
+            Object.defineProperty(image, 'naturalHeight', { value: height, configurable: true });
+        };
+
+        it('follows the resolution of the stream when it changes without a load event', async () => {
+            renderStream();
+            const image = (await screen.findByLabelText('stream player')) as HTMLImageElement;
+
+            setNaturalSize(image, 640, 480);
+            await waitFor(() => {
+                expect(image).toHaveAttribute('width', '640');
+                expect(image).toHaveAttribute('height', '480');
+            });
+
+            setNaturalSize(image, 1920, 1080);
+            await waitFor(() => {
+                expect(image).toHaveAttribute('width', '1920');
+                expect(image).toHaveAttribute('height', '1080');
+            });
+        });
+    });
+
     describe('handleStreamLoad', () => {
         it('does not call setStatus when streamUrl is null (guard against spurious loads)', async () => {
             const setStatus = vi.fn();
