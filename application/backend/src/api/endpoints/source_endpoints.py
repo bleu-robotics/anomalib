@@ -224,7 +224,7 @@ async def export_source(
     if not source:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Source with ID {source_id} not found")
 
-    yaml_content = yaml.safe_dump(source.model_dump(mode="json", exclude={"id", "project_id"}))
+    yaml_content = yaml.safe_dump(source.model_dump(mode="json", exclude={"id", "project_id"}, exclude_none=True))
 
     return Response(
         content=yaml_content.encode("utf8"),

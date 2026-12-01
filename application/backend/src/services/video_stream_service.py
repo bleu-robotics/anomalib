@@ -20,7 +20,7 @@ class VideoStreamService:
             case SourceType.DISCONNECTED:
                 video_stream = None
             case SourceType.USB_CAMERA:
-                video_stream = UsbCameraStream(device_id=input_config.device_id)
+                video_stream = UsbCameraStream(config=input_config)
             case SourceType.IP_CAMERA:
                 video_stream = IPCameraStream(config=input_config)
             case SourceType.VIDEO_FILE:
