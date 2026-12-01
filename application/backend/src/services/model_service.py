@@ -34,6 +34,7 @@ from services import ResourceNotFoundError
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.exceptions import DeviceNotFoundError, ResourceType
 from services.system_service import SystemService
+from utils.center_crop import pad_to_full_image
 from utils.cuda_inferencer import CudaInferencer, release_cuda_memory
 from utils.model_variants import resolve_model_variant
 
@@ -343,12 +344,16 @@ class ModelService:
 
         # Run entire prediction pipeline in a single thread
         # This includes image processing, model inference, and result processing
-        response_data = await asyncio.to_thread(cls._run_prediction_pipeline, inference_model, image_bytes)
+        response_data = await asyncio.to_thread(
+            cls._run_prediction_pipeline, inference_model, image_bytes, model.architecture
+        )
 
         return PredictionResponse(**response_data)
 
     @staticmethod
-    def _run_prediction_pipeline(inference_model: OpenVINOInferencer | CudaInferencer, image_bytes: bytes) -> dict:
+    def _run_prediction_pipeline(
+        inference_model: OpenVINOInferencer | CudaInferencer, image_bytes: bytes, architecture: str
+    ) -> dict:
         """Run the complete prediction pipeline in a single thread."""
         # Process image
         npd = np.frombuffer(image_bytes, np.uint8)
@@ -369,6 +374,7 @@ class ModelService:
             raise ValueError("Prediction returned no anomaly map")
 
         arr = pred.anomaly_map.squeeze()  # Remove dimensions of size 1
+        arr = pad_to_full_image(arr, architecture)  # Some models only see the center of the image
         arr_scaled = (arr * 255).astype(np.uint8)  # Scale to 0-255 and convert to uint8
         # convert to color map
         heatmap = cv2.applyColorMap(arr_scaled, cv2.COLORMAP_JET)

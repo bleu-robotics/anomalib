@@ -1,6 +1,7 @@
 # Copyright (C) 2025-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import base64
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -398,7 +399,7 @@ class TestModelService:
         fxt_openvino_inferencer.predict.return_value.pred_label.item.return_value = 0
         fxt_openvino_inferencer.predict.return_value.pred_score.item.return_value = 0.1
 
-        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes)
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes, "patchcore")
 
         assert "anomaly_map" in result
         assert result["label"] == PredictionLabel.NORMAL
@@ -431,7 +432,7 @@ class TestModelService:
         fxt_openvino_inferencer.predict.return_value.pred_label.item.return_value = 1
         fxt_openvino_inferencer.predict.return_value.pred_score.item.return_value = 0.9
 
-        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes)
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes, "patchcore")
 
         assert "anomaly_map" in result
         assert result["label"] == PredictionLabel.ANOMALOUS
@@ -450,11 +451,26 @@ class TestModelService:
         prediction.pred_label.item.return_value = 0
         prediction.pred_score.item.return_value = 0.1
 
-        ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue())
+        ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue(), "patchcore")
 
         predicted_image = fxt_openvino_inferencer.predict.call_args.args[0]
         assert predicted_image.shape == (4, 4, 3)
         assert tuple(predicted_image[0, 0]) == color
+
+    def test_run_prediction_pipeline_places_cropped_anomaly_map(self, fxt_openvino_inferencer):
+        """Dinomaly only sees the center of the image, so its anomaly map must not be stretched over all of it."""
+        buffer = BytesIO()
+        Image.new("RGB", (4, 4)).save(buffer, format="PNG")
+        prediction = fxt_openvino_inferencer.predict.return_value
+        prediction.anomaly_map = np.ones((1, 392, 392))
+        prediction.pred_label.item.return_value = 1
+        prediction.pred_score.item.return_value = 0.9
+
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue(), "dinomaly")
+
+        heatmap = Image.open(BytesIO(base64.b64decode(result["anomaly_map"])))
+        assert heatmap.size == (448, 448)
+        assert heatmap.getchannel("A").getbbox() == (28, 28, 420, 420)
 
     @patch("services.model_service.cv2.imdecode")
     @patch("services.model_service.cv2.cvtColor")
@@ -467,7 +483,7 @@ class TestModelService:
 
         # This should handle the case where imdecode returns None
         with pytest.raises(ValueError, match="Failed to decode image"):
-            ModelService._run_prediction_pipeline(fxt_openvino_inferencer, empty_bytes)
+            ModelService._run_prediction_pipeline(fxt_openvino_inferencer, empty_bytes, "patchcore")
 
     @patch("services.model_service.cv2.imdecode")
     @patch("services.model_service.cv2.cvtColor")
@@ -489,7 +505,7 @@ class TestModelService:
         fxt_openvino_inferencer.predict.return_value.pred_label.item.return_value = 0
         fxt_openvino_inferencer.predict.return_value.pred_score.item.return_value = 0.123456789
 
-        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, b"test_image")
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, b"test_image", "patchcore")
 
         # Verify score precision handling
         assert result["score"] == 0.123456789
