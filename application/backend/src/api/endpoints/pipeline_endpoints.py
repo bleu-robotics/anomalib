@@ -81,7 +81,11 @@ async def update_pipeline(
     ],
     pipeline_service: Annotated[PipelineService, Depends(get_pipeline_service)],
 ) -> Pipeline:
-    """Reconfigure an existing pipeline"""
+    """
+    Reconfigure an existing pipeline.
+    Connecting a source to an idle pipeline also activates it if no other pipeline is active, so that the source can be
+    previewed and captured before a model is available.
+    """
     if "status" in pipeline_config:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The 'status' field cannot be changed")
     try:

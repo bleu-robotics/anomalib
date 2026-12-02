@@ -19,6 +19,10 @@ class ProgressSyncParams:
     def __init__(self) -> None:
         self._progress = 0
         self._message: str = "Initializing"
+        # Test scores of the trained model, set once testing on real anomalous images is done
+        self.test_summary: str | None = None
+        # How the training ended, if not after all the epochs with the weights of the last one
+        self.training_summary: str | None = None
         self._lock = threading.Lock()
         self.cancel_training_event = threading.Event()
 

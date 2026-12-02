@@ -52,8 +52,8 @@ describe('TogglePipelineButton', () => {
         expect(screen.getByText(/pipeline enabled/i)).toBeVisible();
     });
 
-    it('renders unselected switch with "disabled" label when pipeline is not running', async () => {
-        renderApp({ pipelineConfig: { status: 'idle' } });
+    it.each(['idle', 'active'] as const)('renders unselected switch when pipeline is %s', async (status) => {
+        renderApp({ pipelineConfig: { status } });
 
         const toggle = await screen.findByRole('switch');
         expect(toggle).not.toBeChecked();

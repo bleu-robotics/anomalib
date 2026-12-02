@@ -23,7 +23,7 @@ class DeviceInfo(BaseModel):
     name: str = Field(..., description="Device name")
     memory: int | None = Field(None, description="Total memory available to the device, in bytes (null for CPU/NPU)")
     index: int | None = Field(None, description="Device index among those of the same type (null for CPU/NPU)")
-    openvino_name: str | None = Field(None, description="Name of the OpenVINO device (inference only)")
+    openvino_name: str | None = Field(None, description="Name of the OpenVINO device (inference only, null for CUDA)")
 
 
 class CameraInfo(BaseModel):

@@ -84,11 +84,36 @@ describe('Stream', () => {
             expect(screen.queryByText(/fps/i)).not.toBeInTheDocument();
         });
 
-        it('renders the Capture button and Fps when status is "connected"', async () => {
+        it('renders the Capture buttons and Fps when status is "connected"', async () => {
             renderStream({ streamOverrides: { status: 'connected' } });
 
-            expect(await screen.findByRole('button', { name: /Capture/i })).toBeVisible();
+            expect(await screen.findByRole('button', { name: 'Capture normal' })).toBeVisible();
+            expect(screen.getByRole('button', { name: 'Capture anomalous' })).toBeVisible();
             expect(await screen.findByText(/fps/i)).toBeVisible();
+        });
+    });
+
+    describe('size', () => {
+        const setNaturalSize = (image: HTMLImageElement, width: number, height: number) => {
+            Object.defineProperty(image, 'naturalWidth', { value: width, configurable: true });
+            Object.defineProperty(image, 'naturalHeight', { value: height, configurable: true });
+        };
+
+        it('follows the resolution of the stream when it changes without a load event', async () => {
+            renderStream();
+            const image = (await screen.findByLabelText('stream player')) as HTMLImageElement;
+
+            setNaturalSize(image, 640, 480);
+            await waitFor(() => {
+                expect(image).toHaveAttribute('width', '640');
+                expect(image).toHaveAttribute('height', '480');
+            });
+
+            setNaturalSize(image, 1920, 1080);
+            await waitFor(() => {
+                expect(image).toHaveAttribute('width', '1920');
+                expect(image).toHaveAttribute('height', '1080');
+            });
         });
     });
 
@@ -133,20 +158,23 @@ describe('Stream', () => {
     });
 
     describe('capture button', () => {
-        it('calls the capture endpoint on click', async () => {
+        it.each([
+            { name: 'Capture normal', isAnomalous: 'false' },
+            { name: 'Capture anomalous', isAnomalous: 'true' },
+        ])('captures an image with the label of the "$name" button', async ({ name, isAnomalous }) => {
             const captureSpy = vi.fn();
             renderStream({ streamOverrides: { status: 'connected', streamUrl: '/api/stream' } });
             server.use(
-                http.get('/api/projects/{project_id}/capture', () => {
-                    captureSpy();
+                http.get('/api/projects/{project_id}/capture', ({ request }) => {
+                    captureSpy(new URL(request.url).searchParams.get('is_anomalous'));
                     return HttpResponse.json(getMockedMediaItem({}), { status: 201 });
                 })
             );
 
-            await userEvent.click(await screen.findByRole('button', { name: /Capture/i }));
+            await userEvent.click(await screen.findByRole('button', { name }));
 
             await waitFor(() => {
-                expect(captureSpy).toHaveBeenCalledTimes(1);
+                expect(captureSpy).toHaveBeenCalledExactlyOnceWith(isAnomalous);
             });
         });
 
@@ -166,7 +194,7 @@ describe('Stream', () => {
                     )
                 );
 
-                await userEvent.click(await screen.findByRole('button', { name: /Capture/i }));
+                await userEvent.click(await screen.findByRole('button', { name: 'Capture normal' }));
 
                 expect(await screen.findByText('Failed to upload 1 item')).toBeVisible();
             } finally {

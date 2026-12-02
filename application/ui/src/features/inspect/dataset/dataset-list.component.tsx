@@ -1,4 +1,4 @@
-import { DialogContainer, Flex, Heading, Selection, Size, View } from '@geti-ui/ui';
+import { Content, DialogContainer, Flex, Heading, IllustratedMessage, Selection, Size, View } from '@geti-ui/ui';
 import { isNil } from 'lodash-es';
 import isEmpty from 'lodash-es/isEmpty';
 import { MediaThumbnail } from 'src/components/media-thumbnail/media-thumbnail.component';
@@ -15,7 +15,10 @@ import { useSelectedMediaItem } from './hooks/use-selected-media-item.hook';
 import { MediaPreview } from './media-preview/media-preview.component';
 import { InferenceOpacityProvider } from './media-preview/providers/inference-opacity-provider.component';
 import { MediaItem } from './types';
-import { REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING } from './utils';
+import {
+    REQUIRED_NUMBER_OF_ANOMALOUS_IMAGES_TO_BE_USED,
+    REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING,
+} from './utils';
 
 const layoutOptions = {
     maxColumns: 4,
@@ -24,11 +27,17 @@ const layoutOptions = {
     preserveAspectRatio: true,
 };
 
-export const DatasetList = () => {
-    const [selectedMediaItem, setSelectedMediaItemId] = useSelectedMediaItem();
-    const { mediaItems, isFetchingNextPage, hasNextPage, fetchNextPage } = useGetMediaItems();
+interface DatasetListProps {
+    isAnomalous: boolean;
+}
 
-    const placeholderCount = Math.max(0, REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING - mediaItems.length);
+export const DatasetList = ({ isAnomalous }: DatasetListProps) => {
+    const [selectedMediaItem, setSelectedMediaItemId] = useSelectedMediaItem(isAnomalous);
+    const { mediaItems, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = useGetMediaItems(isAnomalous);
+
+    const placeholderCount = isAnomalous
+        ? 0
+        : Math.max(0, REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING - mediaItems.length);
     const placeholderKeys = getPlaceholderKeys(placeholderCount);
 
     const mediaItemsToRender = [
@@ -46,9 +55,21 @@ export const DatasetList = () => {
         }
     };
 
+    if (isAnomalous && !isLoading && isEmpty(mediaItems)) {
+        return (
+            <IllustratedMessage>
+                <Heading>No anomalous images yet</Heading>
+                <Content>
+                    Capture or upload at least {REQUIRED_NUMBER_OF_ANOMALOUS_IMAGES_TO_BE_USED} images of anomalous
+                    parts. Models do not learn from them: they set the detection threshold and test the trained model.
+                </Content>
+            </IllustratedMessage>
+        );
+    }
+
     return (
         <Flex gap='size-200' direction={'column'} height={'100%'}>
-            <Heading>Normal images</Heading>
+            <Heading>{isAnomalous ? 'Anomalous images' : 'Normal images'}</Heading>
 
             <View width={'100%'} height={'100%'}>
                 <VirtualizerGridLayout

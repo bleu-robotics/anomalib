@@ -52,7 +52,7 @@ class SystemService:
     @classmethod
     def get_inference_devices(cls) -> list[DeviceInfo]:
         """
-        Get available compute devices for inference via OpenVINO (CPU, XPU, ...)
+        Get available compute devices for inference, via OpenVINO (CPU, XPU, ...) or PyTorch (CUDA)
 
         Returns:
             list[DeviceInfo]: List of available devices
@@ -76,7 +76,7 @@ class SystemService:
                 )
             elif device.lower().startswith("gpu"):
                 is_intel_device = "intel" in ov_name.lower()
-                # OV does not support cuda
+                # OV does not support cuda, see `CudaInferencer`
                 if not is_intel_device:
                     logger.warning(f"Unsupported device: {ov_name}. Skipping.")
                     continue
@@ -90,6 +90,28 @@ class SystemService:
                         openvino_name=device,
                     ),
                 )
+
+        devices.extend(cls._get_cuda_devices())
+        return devices
+
+    @staticmethod
+    def _get_cuda_devices() -> list[DeviceInfo]:
+        """Get available NVIDIA CUDA devices"""
+        if not torch.cuda.is_available():
+            return []
+
+        devices: list[DeviceInfo] = []
+        for device_idx in range(torch.cuda.device_count()):
+            cuda_dp = torch.cuda.get_device_properties(device_idx)
+            devices.append(
+                DeviceInfo(
+                    type=DeviceType.CUDA,
+                    name=cuda_dp.name,
+                    memory=cuda_dp.total_memory,
+                    index=device_idx,
+                    openvino_name=None,
+                ),
+            )
         return devices
 
     @classmethod
@@ -119,19 +141,7 @@ class SystemService:
                     ),
                 )
 
-        # Check for NVIDIA CUDA devices
-        if torch.cuda.is_available():
-            for device_idx in range(torch.cuda.device_count()):
-                cuda_dp = torch.cuda.get_device_properties(device_idx)
-                devices.append(
-                    DeviceInfo(
-                        type=DeviceType.CUDA,
-                        name=cuda_dp.name,
-                        memory=cuda_dp.total_memory,
-                        index=device_idx,
-                        openvino_name=None,
-                    ),
-                )
+        devices.extend(cls._get_cuda_devices())
 
         # Check if Apple MPS is available
         if torch.mps.is_available():
@@ -156,9 +166,11 @@ class SystemService:
             training_devices_names = [device.name.casefold() for device in cls.get_training_devices()]
             training_devices_types = [device.type.casefold() for device in cls.get_training_devices()]
             return device_name in training_devices_names or device_name in training_devices_types
-        inference_devices_names = [device.name.casefold() for device in cls.get_inference_devices()]
-        inference_devices_types = [device.type.casefold() for device in cls.get_inference_devices()]
-        return device_name in inference_devices_names or device_name in inference_devices_types
+        inference_devices = cls.get_inference_devices()
+        inference_devices_names = [device.name.casefold() for device in inference_devices]
+        inference_devices_types = [device.type.casefold() for device in inference_devices]
+        cuda_devices = [f"cuda-{device.index}" for device in inference_devices if device.type == DeviceType.CUDA]
+        return device_name in {*inference_devices_names, *inference_devices_types, *cuda_devices}
 
     @classmethod
     def is_device_supported_for_inference(cls, device_name: str) -> bool:

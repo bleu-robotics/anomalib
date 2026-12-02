@@ -5,7 +5,6 @@ import { toast } from '@anomalib-studio/toast';
 import { ThemeProvider } from '@geti-ui/ui';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { getMockedPipeline } from 'mocks/mock-pipeline';
 import { HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -35,29 +34,24 @@ const INFERENCE_DEVICES: MockDeviceInfo[] = [
     { type: 'xpu', name: 'Intel(R) Graphics', memory: 30673268736, index: 0, openvino_name: 'GPU.0' },
 ];
 
-const TRAINING_DEVICES_WITH_CUDA: MockDeviceInfo[] = [
-    { type: 'cpu', name: 'CPU', memory: null, index: null, openvino_name: null },
-    { type: 'cuda', name: 'NVIDIA RTX 4090', memory: 8589934592, index: 0, openvino_name: null },
-];
-
-const TRAINING_DEVICES_NO_CUDA: MockDeviceInfo[] = [
-    { type: 'cpu', name: 'CPU', memory: null, index: null, openvino_name: null },
-    { type: 'xpu', name: 'Intel(R) Graphics', memory: 30673268736, index: 0, openvino_name: null },
-];
+const CUDA_DEVICE: MockDeviceInfo = {
+    type: 'cuda',
+    name: 'NVIDIA RTX 4090',
+    memory: 8589934592,
+    index: 0,
+    openvino_name: null,
+};
 
 describe('InferenceDevices', () => {
     const renderApp = ({
         inferenceDevices = INFERENCE_DEVICES,
-        trainingDevices = TRAINING_DEVICES_NO_CUDA,
         pipelineConfig = {},
     }: {
         inferenceDevices?: MockDeviceInfo[];
-        trainingDevices?: MockDeviceInfo[];
         pipelineConfig?: Partial<SchemaPipeline>;
     } = {}) => {
         server.use(
             http.get('/api/system/devices/inference', ({ response }) => response(200).json(inferenceDevices)),
-            http.get('/api/system/devices/training', ({ response }) => response(200).json(trainingDevices)),
             http.get('/api/projects/{project_id}/pipeline', ({ response }) =>
                 response(200).json(getMockedPipeline(pipelineConfig))
             )
@@ -152,28 +146,34 @@ describe('InferenceDevices', () => {
         });
     });
 
-    describe('NVIDIA notice', () => {
-        it('shows contextual help when CUDA training devices exist', async () => {
-            renderApp({ trainingDevices: TRAINING_DEVICES_WITH_CUDA });
+    describe('CUDA devices', () => {
+        const inferenceDevices = [...INFERENCE_DEVICES, CUDA_DEVICE];
 
-            // The ContextualHelp renders an info button
-            const infoButton = await screen.findByRole('button', { name: /info/i });
-            expect(infoButton).toBeVisible();
+        it('selects the CUDA device of the pipeline', async () => {
+            renderApp({ inferenceDevices, pipelineConfig: { inference_device: 'CUDA-0' } });
 
-            await userEvent.click(infoButton);
-
-            expect(await screen.findByText('NVIDIA GPUs')).toBeVisible();
-            expect(
-                screen.getByText(/NVIDIA GPUs are available for training but are not supported for inference/i)
-            ).toBeVisible();
+            const picker = await screen.findByRole('button', { name: /inference devices/i });
+            expect(picker).toHaveTextContent('NVIDIA RTX 4090 [0]');
         });
 
-        it('does not show contextual help when no CUDA training devices', async () => {
-            renderApp({ trainingDevices: TRAINING_DEVICES_NO_CUDA });
+        it('calls PATCH with the type and index of the selected device', async () => {
+            const requestSpy = vi.fn();
 
-            await screen.findByRole('button', { name: /inference devices/i });
+            server.use(
+                http.patch('/api/projects/{project_id}/pipeline', async ({ request, response }) => {
+                    requestSpy(await request.json());
+                    return response(200).json(getMockedPipeline({ inference_device: 'CUDA-0' }));
+                })
+            );
 
-            expect(screen.queryByRole('button', { name: /info/i })).not.toBeInTheDocument();
+            renderApp({ inferenceDevices, pipelineConfig: { inference_device: 'CPU' } });
+
+            fireEvent.click(await screen.findByRole('button', { name: /inference devices/i }));
+            fireEvent.click(await screen.findByRole('option', { name: /NVIDIA RTX 4090 \[0\]/i }));
+
+            await waitFor(() => {
+                expect(requestSpy).toHaveBeenCalledWith({ inference_device: 'cuda-0' });
+            });
         });
     });
 });

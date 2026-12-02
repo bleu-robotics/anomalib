@@ -66,8 +66,23 @@ class TestMediaService:
 
         assert result.media == fxt_media_list.media
         assert result.pagination.total == len(fxt_media_list.media)
-        fxt_media_repository.get_all_count.assert_called_once()
-        fxt_media_repository.get_all_pagination.assert_called_once_with(limit=20, offset=0)
+        fxt_media_repository.get_all_count.assert_called_once_with(extra_filters={})
+        fxt_media_repository.get_all_pagination.assert_called_once_with(limit=20, offset=0, extra_filters={})
+
+    @pytest.mark.parametrize("is_anomalous", [True, False])
+    def test_get_media_list_filtered_by_label(
+        self, fxt_media_service, fxt_media_repository, fxt_media_list, fxt_project, is_anomalous
+    ):
+        """The label filter applies to both the items and the total."""
+        fxt_media_repository.get_all_count = AsyncMock(return_value=len(fxt_media_list.media))
+        fxt_media_repository.get_all_pagination = AsyncMock(return_value=fxt_media_list.media)
+
+        with patch("services.media_service.MediaRepository", return_value=fxt_media_repository):
+            asyncio.run(fxt_media_service.get_media_list(fxt_project.id, limit=20, offset=0, is_anomalous=is_anomalous))
+
+        extra_filters = {"is_anomalous": is_anomalous}
+        fxt_media_repository.get_all_count.assert_called_once_with(extra_filters=extra_filters)
+        fxt_media_repository.get_all_pagination.assert_called_once_with(limit=20, offset=0, extra_filters=extra_filters)
 
     def test_get_media_by_id(self, fxt_media_service, fxt_media_repository, fxt_media, fxt_project):
         """Test getting media by ID."""

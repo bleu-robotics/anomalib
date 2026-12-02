@@ -3,11 +3,11 @@
 
 from enum import StrEnum
 from os import getenv
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from urllib.parse import urlparse, urlunparse
 from uuid import UUID
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 from pydantic_models.base import BaseIDNameModel, NoRequiredIDs, Pagination
 
@@ -38,6 +38,24 @@ class DisconnectedSourceConfig(BaseSourceConfig):
 class UsbCameraSourceConfig(BaseSourceConfig):
     source_type: Literal[SourceType.USB_CAMERA]
     device_id: int
+    width: int | None = Field(default=None, gt=0, description="Frame width. The camera's default if not set")
+    height: int | None = Field(default=None, gt=0, description="Frame height. The camera's default if not set")
+    exposure_ms: float | None = Field(
+        default=None,
+        gt=0,
+        le=1000,
+        description="Fixed exposure time, in milliseconds. Automatic if not set",
+    )
+    gain: int | None = Field(
+        default=None,
+        ge=0,
+        description="Fixed gain, in units of the camera. Only used with a fixed exposure",
+    )
+    white_balance: int | None = Field(
+        default=None,
+        gt=0,
+        description="Fixed white balance temperature, in kelvins. Automatic if not set",
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -46,9 +64,20 @@ class UsbCameraSourceConfig(BaseSourceConfig):
                 "name": "USB Camera 0",
                 "id": "1fe8017e-3494-407d-9c80-d3def3ab73be",
                 "device_id": 0,
+                "width": 1920,
+                "height": 1080,
+                "exposure_ms": 20,
+                "gain": 64,
+                "white_balance": 4600,
             },
         },
     }
+
+    @model_validator(mode="after")
+    def _validate_resolution(self) -> Self:
+        if (self.width is None) != (self.height is None):
+            raise ValueError("'width' and 'height' must be set together")
+        return self
 
 
 class IPCameraSourceConfig(BaseSourceConfig):

@@ -3,7 +3,7 @@ import { useProjectIdentifier } from '@anomalib-studio/hooks';
 
 const mediaItemsLimit = 20;
 
-export const useGetMediaItems = () => {
+export const useGetMediaItems = (isAnomalous: boolean) => {
     const { projectId } = useProjectIdentifier();
 
     const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = $api.useInfiniteQuery(
@@ -11,7 +11,7 @@ export const useGetMediaItems = () => {
         '/api/projects/{project_id}/images',
         {
             params: {
-                query: { offset: 0, limit: mediaItemsLimit },
+                query: { offset: 0, limit: mediaItemsLimit, is_anomalous: isAnomalous },
                 path: { project_id: projectId },
             },
         },

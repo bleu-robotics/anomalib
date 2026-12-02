@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from anomalib.data import Folder
-from anomalib.data.utils import ValSplitMode
+from anomalib.data.utils import TestSplitMode, ValSplitMode
 from anomalib.deploy import ExportType
 from anomalib.engine import Engine, XPUAccelerator
 from anomalib.engine.strategy.xpu_single import SingleXPUStrategy
@@ -17,13 +17,12 @@ from anomalib.metrics import AUROC, F1Score
 from anomalib.metrics.evaluator import Evaluator
 from anomalib.models import get_model
 from anomalib.utils.path import resolve_versioned_path
-from lightning.pytorch.callbacks import EarlyStopping
 from loguru import logger
 from pydantic import ValidationError
 
 from core.logging.utils import CaptureOutput
 from pydantic_models import Job, JobStatus, JobType, Model
-from pydantic_models.job import TrainJobPayload
+from pydantic_models.job import RotationAugmentation, TrainingOptions, TrainJobPayload
 from repositories.binary_repo import ModelBinaryRepository
 from services import ModelService
 from services.dataset_snapshot_service import DatasetSnapshotService
@@ -31,8 +30,20 @@ from services.job_service import JobService
 from services.system_service import SystemService
 from settings import Settings, get_settings
 from utils.callbacks import AnomalibStudioProgressCallback, ProgressSyncParams
+from utils.model_variants import resolve_model_variant
+from utils.rotation_folder import RotationFolder
+from utils.validation_callbacks import ValidationCallbacks
 
 settings: Settings = get_settings()
+
+# One anomalous image is needed in the validation set and one in the test set.
+MIN_ANOMALOUS_IMAGES = 2
+# Image-level AUROC saturates much earlier than pixel-level AUROC on small datasets, so stopping
+# with the patience used for pixel-level AUROC would leave iterative models undertrained.
+PIXEL_AUROC_PATIENCE = 5
+IMAGE_AUROC_PATIENCE = 20
+# Fixed so that models trained on the same dataset are validated and tested on the same images.
+SPLIT_SEED = 42
 
 
 class TrainingService:
@@ -91,6 +102,7 @@ class TrainingService:
         max_epochs: int = payload.max_epochs if payload.max_epochs is not None else 200
 
         synchronization_task: asyncio.Task[None] | None = None
+        synchronization_parameters = ProgressSyncParams()
         model: Model | None = None  # Initialize model to None
 
         try:
@@ -109,7 +121,6 @@ class TrainingService:
                 train_job_id=job.id,
                 dataset_snapshot_id=snapshot_id,
             )
-            synchronization_parameters = ProgressSyncParams()
             logger.info(f"Training model `{model_name}` for job `{job.id}` using snapshot `{snapshot_id}`")
 
             synchronization_task = asyncio.create_task(
@@ -132,6 +143,7 @@ class TrainingService:
                     synchronization_parameters=synchronization_parameters,
                     max_epochs=max_epochs,
                     dataset_root=dataset_root,
+                    options=payload,
                 )
 
             if synchronization_parameters.cancel_training_event.is_set():
@@ -169,10 +181,16 @@ class TrainingService:
             job_ = await job_service.get_job_by_id(job_id=job.id)
             if job_ is not None and job_.is_running:
                 logger.success(f"Successfully trained model: `{model_name}`")
+                details = [f"Augmented with {payload.rotation}."] if payload.rotation else []
+                details.extend(
+                    filter(None, [synchronization_parameters.training_summary, synchronization_parameters.test_summary])
+                )
                 await job_service.update_job_status(
                     job_id=job.id,
                     status=JobStatus.COMPLETED,
-                    message="Training completed successfully",
+                    message=" ".join(["Training completed successfully.", *details])
+                    if details
+                    else "Training completed successfully",
                 )
             # Cleanup unused snapshot
             # If training succeeded, model is created and references snapshot, so it won't delete.
@@ -193,13 +211,14 @@ class TrainingService:
 
     @staticmethod
     @CaptureOutput()
-    def _train_model(  # noqa: PLR0915, PLR0912
+    def _train_model(  # noqa: PLR0915, PLR0912, PLR0914
         model: Model,
         synchronization_parameters: ProgressSyncParams,
         dataset_root: str,
         max_epochs: int,
         device_type: str | None = None,
         device_index: int | None = None,
+        options: TrainingOptions = TrainingOptions(),
     ) -> Model | None:
         """Execute CPU-intensive model training using anomalib.
 
@@ -213,6 +232,7 @@ class TrainingService:
             dataset_root: Path to the temporary folder containing the extracted dataset
             device_type: Device type, e.g. 'cpu', 'xpu', 'cuda'
             device_index: Device index, e.g. 0, 1 (None for CPU/MPS/NPU)
+            options: Options of the training
 
         Returns:
             Model: Trained model with updated export_path and is_ready=True
@@ -233,30 +253,16 @@ class TrainingService:
         model.export_path = model_binary_repo.model_folder_path
         name = f"{model.project_id}-{model.architecture}"
 
-        normal_dir = os.path.join(dataset_root, "normal")
-
         logger.info(f"Training from temp folder: {dataset_root}")
-        # TODO: implement Parquet datamodule in anomalib to avoid folder extraction step
-        datamodule = Folder(
-            name=name,
-            normal_dir=normal_dir,
-            val_split_mode=ValSplitMode.SYNTHETIC,
-            train_batch_size=4,
-            eval_batch_size=4,
-        )
+        use_real_anomalies = TrainingService._has_enough_anomalous_images(dataset_root)
+        datamodule = TrainingService._create_datamodule(name, dataset_root, use_real_anomalies, options.rotation)
 
         # Initialize anomalib model and engine
+        anomalib_model_name, model_args = resolve_model_variant(model.architecture)
         anomalib_model = get_model(
-            model=model.architecture,
-            evaluator=Evaluator(
-                val_metrics=[AUROC(fields=["anomaly_map", "gt_mask"], prefix="pixel_", strict=False)],
-                test_metrics=[
-                    AUROC(fields=["pred_score", "gt_label"], prefix="image_"),
-                    F1Score(fields=["pred_label", "gt_label"], prefix="image_"),
-                    AUROC(fields=["anomaly_map", "gt_mask"], prefix="pixel_", strict=False),
-                    F1Score(fields=["pred_mask", "gt_mask"], prefix="pixel_", strict=False),
-                ],
-            ),
+            model=anomalib_model_name,
+            evaluator=TrainingService._create_evaluator(use_real_anomalies),
+            **model_args,
         )
 
         tensorboard = AnomalibTensorBoardLogger(save_dir=global_log_config.tensorboard_log_path, name=name)
@@ -269,6 +275,13 @@ class TrainingService:
 
         work_dir = settings.data_dir / f"train-workspace-{model.id}"
 
+        # Pixel-level scores need masks, which only synthetic anomalies have
+        validation_callbacks = ValidationCallbacks(
+            options,
+            monitor="image_AUROC" if use_real_anomalies else "pixel_AUROC",
+            patience=IMAGE_AUROC_PATIENCE if use_real_anomalies else PIXEL_AUROC_PATIENCE,
+        )
+
         try:
             engine = Engine(
                 default_root_dir=work_dir,
@@ -277,7 +290,7 @@ class TrainingService:
                 max_epochs=max_epochs,
                 callbacks=[
                     AnomalibStudioProgressCallback(synchronization_parameters),
-                    EarlyStopping(monitor="pixel_AUROC", mode="max", patience=5),
+                    *validation_callbacks.callbacks,
                 ],
                 **kwargs,
             )
@@ -285,6 +298,8 @@ class TrainingService:
             # Execute training and export
             export_format = ExportType.OPENVINO
             engine.fit(model=anomalib_model, datamodule=datamodule)
+            validation_callbacks.restore_best_weights(anomalib_model)
+            synchronization_parameters.training_summary = validation_callbacks.summarize(max_epochs)
 
             # Find and set threshold metric
             for callback in engine.trainer.callbacks:  # type: ignore[attr-defined]
@@ -298,6 +313,11 @@ class TrainingService:
 
             if synchronization_parameters.cancel_training_event.is_set():
                 return None
+
+            if use_real_anomalies:
+                synchronization_parameters.test_summary = TrainingService._test_model(
+                    engine, anomalib_model, datamodule
+                )
 
             synchronization_parameters.message = "exporting model"
 
@@ -331,6 +351,90 @@ class TrainingService:
                     shutil.rmtree(work_dir)
                 except OSError as exc:
                     logger.warning(f"Failed to delete training workspace {work_dir}: {exc}")
+
+    @staticmethod
+    def _has_enough_anomalous_images(dataset_root: str) -> bool:
+        """Check whether the dataset has enough anomalous images to validate and test on."""
+        abnormal_dir = Path(dataset_root) / "abnormal"
+        count = sum(1 for path in abnormal_dir.iterdir() if path.is_file()) if abnormal_dir.is_dir() else 0
+        if 0 < count < MIN_ANOMALOUS_IMAGES:
+            logger.warning(
+                f"Ignoring {count} anomalous image(s): at least {MIN_ANOMALOUS_IMAGES} are needed. "
+                "Falling back to synthetic anomalies."
+            )
+        return count >= MIN_ANOMALOUS_IMAGES
+
+    @staticmethod
+    def _create_datamodule(
+        name: str, dataset_root: str, use_real_anomalies: bool, rotation: RotationAugmentation | None = None
+    ) -> Folder:
+        """Create the datamodule, with real anomalous images when available and synthetic ones otherwise.
+
+        Anomalous images are never part of the training set: they are only used for validation
+        (threshold, score normalization and early stopping) and testing.
+        """
+        # TODO: implement Parquet datamodule in anomalib to avoid folder extraction step
+        kwargs: dict[str, Any] = {"val_split_mode": ValSplitMode.SYNTHETIC}
+        if use_real_anomalies:
+            # Once the studio supports defect masks, pass them here as `mask_dir` and enable
+            # the pixel-level metrics in `_create_evaluator`.
+            kwargs = {
+                "abnormal_dir": os.path.join(dataset_root, "abnormal"),
+                "test_split_mode": TestSplitMode.FROM_DIR,
+                "val_split_mode": ValSplitMode.FROM_TEST,
+                "seed": SPLIT_SEED,
+            }
+        kwargs |= {
+            "name": name,
+            "normal_dir": os.path.join(dataset_root, "normal"),
+            "train_batch_size": 4,
+            "eval_batch_size": 4,
+        }
+        if rotation is None:
+            return Folder(**kwargs)
+        logger.info(f"Using {rotation}")
+        return RotationFolder(rotation=rotation, rotated_dir=os.path.join(dataset_root, "rotated"), **kwargs)
+
+    @staticmethod
+    def _create_evaluator(use_real_anomalies: bool) -> Evaluator:
+        """Create the evaluator. Real anomalous images only have image-level labels, synthetic ones have masks."""
+        image_metrics = [
+            AUROC(fields=["pred_score", "gt_label"], prefix="image_"),
+            F1Score(fields=["pred_label", "gt_label"], prefix="image_"),
+        ]
+        if use_real_anomalies:
+            return Evaluator(
+                val_metrics=[AUROC(fields=["pred_score", "gt_label"], prefix="image_")],
+                test_metrics=image_metrics,
+            )
+        return Evaluator(
+            val_metrics=[AUROC(fields=["anomaly_map", "gt_mask"], prefix="pixel_", strict=False)],
+            test_metrics=[
+                *image_metrics,
+                AUROC(fields=["anomaly_map", "gt_mask"], prefix="pixel_", strict=False),
+                F1Score(fields=["pred_mask", "gt_mask"], prefix="pixel_", strict=False),
+            ],
+        )
+
+    @staticmethod
+    def _test_model(engine: Engine, anomalib_model: Any, datamodule: Folder) -> str:
+        """Test the trained model on held-out images and return a summary of the scores.
+
+        A failing test must not discard the trained model, so errors end up in the summary.
+        """
+        try:
+            results = engine.test(model=anomalib_model, datamodule=datamodule)
+            scores = results[0] if results else {}
+            labels = datamodule.test_data.samples.label_index
+            summary = (
+                f"Test on {int((labels == 0).sum())} normal and {int((labels == 1).sum())} anomalous images: "
+                f"image AUROC {scores['image_AUROC']:.3f}, image F1 {scores['image_F1Score']:.3f}."
+            )
+        except Exception as e:
+            logger.exception("Testing the trained model failed")
+            summary = f"Testing the model failed: {e}"
+        logger.info(summary)
+        return summary
 
     @staticmethod
     async def _handle_job_cancellation(job_service: JobService, job: Job, model: Model) -> None:

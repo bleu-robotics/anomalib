@@ -7,14 +7,37 @@ from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 from uuid import uuid4
 
+import numpy as np
 import pytest
+from lightning.pytorch.callbacks import EarlyStopping
+from lightning.pytorch.trainer.states import TrainerFn
+from PIL import Image
 from pydantic import ValidationError
 
 from pydantic_models import JobStatus
-from pydantic_models.job import TrainJobPayload
+from pydantic_models.job import RotationAugmentation, TrainingOptions, TrainJobPayload
 from repositories.binary_repo import ImageBinaryRepository, ModelBinaryRepository
 from services import TrainingService
 from utils.callbacks import ProgressSyncParams
+from utils.validation_callbacks import BestModelCheckpoint
+
+
+def make_dataset(root: Path, n_normal: int, n_anomalous: int | None) -> None:
+    """Create a dataset as extracted from a snapshot."""
+    rng = np.random.default_rng(0)
+    for directory, count in (("normal", n_normal), ("abnormal", n_anomalous)):
+        if count is None:
+            continue
+        (root / directory).mkdir()
+        for index in range(count):
+            image = rng.integers(0, 255, (32, 32, 3), dtype=np.uint8)
+            Image.fromarray(image).save(root / directory / f"{index}.png")
+
+
+def count_labels(dataset: Any) -> tuple[int, int]:
+    """Count the normal and anomalous samples of a dataset."""
+    labels = dataset.samples.label_index
+    return int((labels == 0).sum()), int((labels == 1).sum())
 
 
 @pytest.fixture
@@ -257,6 +280,7 @@ class TestTrainingService:
                 device_index=None,
                 dataset_root=None,
                 max_epochs=1,
+                options=None,
             ):
                 model.export_path = "/path/to/model"
                 raise Exception("Training failed")
@@ -406,6 +430,178 @@ class TestTrainingService:
         )
 
         assert result is None
+
+    def test_train_model_variant(self, fxt_model, fxt_mock_anomalib_components, fxt_mock_binary_repos):
+        """Variants are trained as the anomalib model they are based on, with their own arguments."""
+        fxt_model.architecture = "dinomaly2"
+
+        with (
+            patch.object(TrainingService, "_compute_export_size", return_value=123),
+            patch.object(TrainingService, "_move_artifact"),
+            patch("services.training_service.Path.mkdir"),
+        ):
+            TrainingService._train_model(
+                fxt_model, synchronization_parameters=ProgressSyncParams(), dataset_root="/tmp/dataset", max_epochs=1
+            )
+
+        fxt_mock_anomalib_components["get_model"].assert_called_once_with(
+            model="dinomaly", evaluator=ANY, use_context_recentering=True
+        )
+        assert fxt_model.architecture == "dinomaly2"
+
+    @pytest.mark.parametrize("n_anomalous", [None, 0, 1])
+    def test_create_datamodule_without_enough_anomalous_images(self, tmp_path, n_anomalous):
+        """Synthetic anomalies are used when there are not enough real ones."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=n_anomalous)
+
+        use_real_anomalies = TrainingService._has_enough_anomalous_images(str(tmp_path))
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), use_real_anomalies)
+        datamodule.setup()
+
+        assert use_real_anomalies is False
+        assert count_labels(datamodule.train_data) == (8, 0)
+        assert count_labels(datamodule.val_data) == (4, 4)
+        val_samples = datamodule.val_data.samples
+        anomalous_paths = val_samples.image_path[val_samples.label_index == 1]
+        assert not any(path.startswith(str(tmp_path)) for path in anomalous_paths)
+
+    def test_create_datamodule_with_anomalous_images(self, tmp_path):
+        """Real anomalous images are used for validation and testing, but never for training."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=6)
+
+        use_real_anomalies = TrainingService._has_enough_anomalous_images(str(tmp_path))
+        datamodules = [TrainingService._create_datamodule("test", str(tmp_path), use_real_anomalies) for _ in range(2)]
+        for datamodule in datamodules:
+            datamodule.setup()
+
+        assert use_real_anomalies is True
+        assert count_labels(datamodules[0].train_data) == (16, 0)
+        assert count_labels(datamodules[0].val_data) == (2, 3)
+        assert count_labels(datamodules[0].test_data) == (2, 3)
+        for subset in ("train_data", "val_data", "test_data"):
+            first, second = (set(getattr(d, subset).samples.image_path) for d in datamodules)
+            assert first == second, "models trained on the same dataset must use the same split"
+
+    def test_create_datamodule_with_rotation(self, tmp_path):
+        """Copies are in the same set as their image, and the test set is made of captured images only."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=6)
+        rotation = RotationAugmentation(max_angle=15, upside_down=True, copies=4)
+
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), True, rotation)
+        datamodule.setup()
+        reference = TrainingService._create_datamodule("test", str(tmp_path), True)
+        reference.setup()
+
+        assert count_labels(datamodule.train_data) == (16 * 5, 0)
+        assert count_labels(datamodule.val_data) == (2 * 2, 3 * 2)
+        assert count_labels(datamodule.test_data) == (2, 3)
+        for subset in ("train_data", "val_data", "test_data"):
+            # Same split as without rotation, up to the copies
+            originals = {Path(path).stem.split("_")[0] for path in getattr(datamodule, subset).samples.image_path}
+            assert originals == {Path(path).stem for path in getattr(reference, subset).samples.image_path}
+        assert all(Path(path).exists() for path in datamodule.train_data.samples.image_path)
+
+    def test_create_datamodule_with_rotation_and_synthetic_anomalies(self, tmp_path):
+        """Only the training set gets copies when anomalies are synthetic."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=0)
+
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), False, RotationAugmentation(copies=2))
+        datamodule.setup()
+
+        assert count_labels(datamodule.train_data) == (8 * 3, 0)
+        assert count_labels(datamodule.val_data) == (4, 4)
+
+    def test_rotation_survives_setup_by_the_trainer(self, tmp_path):
+        """The trainer sets up the datamodule again: it must not lose or duplicate the copies."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=6)
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), True, RotationAugmentation(copies=2))
+
+        datamodule.setup()
+        datamodule.setup(TrainerFn.FITTING)
+        datamodule.setup(TrainerFn.TESTING)
+
+        assert count_labels(datamodule.train_data) == (16 * 3, 0)
+
+    def test_minimum_anomalous_images_gives_both_labels_in_validation_and_test(self, tmp_path):
+        """With the minimum number of anomalous images, neither validation nor test is left without any."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=2)
+
+        assert TrainingService._has_enough_anomalous_images(str(tmp_path))
+        datamodule = TrainingService._create_datamodule("test", str(tmp_path), use_real_anomalies=True)
+        datamodule.setup()
+
+        assert count_labels(datamodule.val_data)[1] == 1
+        assert count_labels(datamodule.test_data)[1] == 1
+
+    @pytest.mark.parametrize("n_anomalous", [0, 6])
+    def test_train_model_tests_on_anomalous_images(
+        self, tmp_path, fxt_model, fxt_mock_anomalib_components, fxt_mock_binary_repos, n_anomalous
+    ):
+        """The model is only tested, and stopped on the image-level score, with real anomalous images."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=n_anomalous)
+        engine = fxt_mock_anomalib_components["engine"]
+        engine.test.return_value = [{"image_AUROC": 0.9, "image_F1Score": 0.8}]
+        fxt_mock_anomalib_components["folder"].test_data.samples.label_index = np.array([0, 0, 1])
+        sync_params = ProgressSyncParams()
+
+        with (
+            patch.object(TrainingService, "_compute_export_size", return_value=123),
+            patch.object(TrainingService, "_move_artifact"),
+            patch("services.training_service.Path.mkdir"),
+        ):
+            TrainingService._train_model(
+                fxt_model, synchronization_parameters=sync_params, dataset_root=str(tmp_path), max_epochs=1
+            )
+
+        callbacks = fxt_mock_anomalib_components["engine_class"].call_args.kwargs["callbacks"]
+        if n_anomalous:
+            assert callbacks[1].monitor == "image_AUROC"
+            assert sync_params.test_summary == (
+                "Test on 2 normal and 1 anomalous images: image AUROC 0.900, image F1 0.800."
+            )
+        else:
+            assert callbacks[1].monitor == "pixel_AUROC"
+            engine.test.assert_not_called()
+            assert sync_params.test_summary is None
+
+    @pytest.mark.parametrize(
+        "options, expected",
+        [
+            (TrainingOptions(), [EarlyStopping]),
+            (TrainingOptions(early_stopping=False), []),
+            (TrainingOptions(keep_best_weights=True), [EarlyStopping, BestModelCheckpoint]),
+            (TrainingOptions(early_stopping=False, keep_best_weights=True), [BestModelCheckpoint]),
+        ],
+    )
+    def test_train_model_options(
+        self, tmp_path, fxt_model, fxt_mock_anomalib_components, fxt_mock_binary_repos, options, expected
+    ):
+        """Early stopping is on by default, and keeping the best weights is off."""
+        make_dataset(tmp_path, n_normal=20, n_anomalous=6)
+
+        with (
+            patch.object(TrainingService, "_compute_export_size", return_value=123),
+            patch.object(TrainingService, "_move_artifact"),
+            patch("services.training_service.Path.mkdir"),
+        ):
+            TrainingService._train_model(
+                fxt_model,
+                synchronization_parameters=ProgressSyncParams(),
+                dataset_root=str(tmp_path),
+                max_epochs=1,
+                options=options,
+            )
+
+        callbacks = fxt_mock_anomalib_components["engine_class"].call_args.kwargs["callbacks"]
+        assert [type(callback) for callback in callbacks[1:]] == expected
+        assert all(callback.monitor == "image_AUROC" for callback in callbacks[1:])
+
+    def test_failing_test_does_not_discard_the_model(self, fxt_mock_anomalib_components):
+        """A failure while testing is reported instead of raised."""
+        engine = fxt_mock_anomalib_components["engine"]
+        engine.test.side_effect = RuntimeError("no scores")
+
+        assert TrainingService._test_model(engine, MagicMock(), MagicMock()) == "Testing the model failed: no scores"
 
     @pytest.mark.parametrize(
         "invalid_model_name",

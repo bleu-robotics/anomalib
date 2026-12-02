@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from openvino.properties.device import Type as OVDeviceType
 
+from pydantic_models.system import DeviceInfo, DeviceType
 from services.system_service import SystemService
 
 
@@ -177,7 +178,10 @@ class TestSystemService:
 
     def test_get_inference_devices_with_multiple_devices(self, fxt_system_service: SystemService):
         """Test getting inference devices when multiple GPUs are available"""
-        with patch("services.system_service.ov.Core") as mock_core_cls:
+        with (
+            patch("services.system_service.ov.Core") as mock_core_cls,
+            patch("services.system_service.torch.cuda.is_available", return_value=False),
+        ):
             mock_core = MagicMock()
             mock_core_cls.return_value = mock_core
 
@@ -207,6 +211,37 @@ class TestSystemService:
             assert inference_devices[1].type == "npu"
             assert inference_devices[2].type == "xpu"
             assert not any(device.type == "cuda" for device in inference_devices)
+
+    def test_get_inference_devices_with_cuda(self, fxt_system_service: SystemService):
+        """CUDA devices, which OpenVINO does not support, are available for inference"""
+        with (
+            patch("services.system_service.ov.Core") as mock_core_cls,
+            patch("services.system_service.torch") as mock_torch,
+        ):
+            mock_core_cls.return_value.available_devices = ["CPU"]
+            mock_torch.cuda.is_available.return_value = True
+            mock_torch.cuda.device_count.return_value = 2
+            mock_torch.cuda.get_device_properties.return_value = MagicMock(total_memory=16)
+            mock_torch.cuda.get_device_properties.return_value.name = "NVIDIA GeForce RTX 5080"
+
+            inference_devices = fxt_system_service.get_inference_devices()
+
+            assert [(device.type, device.index, device.openvino_name) for device in inference_devices] == [
+                ("cpu", None, "CPU"),
+                ("cuda", 0, None),
+                ("cuda", 1, None),
+            ]
+
+    @pytest.mark.parametrize("device, is_supported", [("CUDA-0", True), ("cuda", True), ("CUDA-1", False)])
+    def test_is_cuda_device_supported_for_inference(self, device, is_supported):
+        """The device name of the pipeline is recognized, whatever its case"""
+        cuda_device = DeviceInfo(type=DeviceType.CUDA, name="NVIDIA", memory=16, index=0, openvino_name=None)
+        SystemService._is_device_supported.cache_clear()
+
+        with patch.object(SystemService, "get_inference_devices", return_value=[cuda_device]):
+            assert SystemService.is_device_supported_for_inference(device) is is_supported
+
+        SystemService._is_device_supported.cache_clear()
 
     def test_validate_device_invalid_type(self, fxt_system_service: SystemService):
         """Test validating invalid device types"""

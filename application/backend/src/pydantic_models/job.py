@@ -97,11 +97,35 @@ class TrainingDevice(BaseModel):
         return index
 
 
+class RotationAugmentation(BaseModel):
+    """Rotated copies of the training images."""
+
+    max_angle: float = Field(default=15, gt=0, le=45, description="Maximum rotation, in degrees, in both directions")
+    upside_down: bool = Field(default=False, description="Whether parts can also be rotated by 180 degrees")
+    copies: int = Field(default=8, ge=1, le=32, description="Number of copies of every image")
+
+    def __str__(self) -> str:
+        centers = "0° and 180°" if self.upside_down else "0°"
+        return f"{self.copies} rotated copies of every training image, within ±{self.max_angle:g}° of {centers}"
+
+
+class TrainingOptions(BaseModel):
+    """Options of a training that do not depend on the model."""
+
+    rotation: RotationAugmentation | None = Field(default=None, description="No rotated copies if null")
+    early_stopping: bool = Field(default=True, description="Stop when the validation score stops improving")
+    keep_best_weights: bool = Field(
+        default=False,
+        description="Keep the weights of the epoch with the best validation score instead of the last epoch. "
+        "Only recommended for large datasets: the best score is mostly luck with few validation images.",
+    )
+
+
 MAX_MODEL_NAME_LENGTH = 64
 MODEL_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
 
-class TrainJobPayload(BaseModel):
+class TrainJobPayload(TrainingOptions):
     project_id: UUID = Field(exclude=True)
     model_name: str
     device: TrainingDevice | None = Field(default=None)

@@ -1,6 +1,8 @@
 # Copyright (C) 2025-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import base64
+from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -8,10 +10,13 @@ import numpy as np
 import openvino.properties.hint as ov_hints
 import pytest
 from anomalib.deploy import OpenVINOInferencer
+from PIL import Image
 
 from pydantic_models import PredictionLabel
 from repositories import ModelRepository
 from services import ModelService
+from services.exceptions import DeviceNotFoundError
+from utils.cuda_inferencer import CudaInferencer
 
 
 @pytest.fixture
@@ -73,6 +78,30 @@ class TestModelService:
         # Should not raise the exception, just log it
         service.activate_model()
         fxt_mp_event.set.assert_called_once()
+
+    def test_unload_model(self):
+        """The model is unloaded in this process and in the inference worker."""
+        model_id, other_id = uuid4(), uuid4()
+        cached_models = {model_id: MagicMock(), other_id: MagicMock()}
+        unload_queue = MagicMock()
+
+        with patch("services.model_service.release_cuda_memory") as mock_release:
+            ModelService(mp_model_unload_queue=unload_queue).unload_model(model_id, cached_models)
+
+        assert list(cached_models) == [other_id]
+        mock_release.assert_called_once()
+        unload_queue.put.assert_called_once_with(model_id)
+
+    def test_unload_model_not_loaded_in_this_process(self):
+        """The model may only be loaded in the inference worker."""
+        unload_queue = MagicMock()
+        model_id = uuid4()
+
+        with patch("services.model_service.release_cuda_memory") as mock_release:
+            ModelService(mp_model_unload_queue=unload_queue).unload_model(model_id, {})
+
+        mock_release.assert_not_called()
+        unload_queue.put.assert_called_once_with(model_id)
 
     def test_create_model(self, fxt_model_service, fxt_model_repository, fxt_model):
         """Test creating a model."""
@@ -204,6 +233,34 @@ class TestModelService:
                     device="CPU",
                     config={ov_hints.performance_mode: ov_hints.PerformanceMode.LATENCY},
                 )
+
+    @pytest.mark.parametrize("device", ["CUDA-0", "cuda"])
+    def test_load_inference_model_on_cuda(self, fxt_model_service, fxt_model, device):
+        """The checkpoint is loaded with PyTorch on CUDA devices, instead of the OpenVINO export."""
+        with (
+            patch("services.model_service.ModelBinaryRepository") as mock_bin_repo_class,
+            patch("services.model_service.asyncio.to_thread") as mock_to_thread,
+        ):
+            mock_bin_repo_class.return_value.get_weights_file_path.side_effect = lambda name: f"/path/to/{name}"
+
+            asyncio.run(fxt_model_service.load_inference_model(fxt_model, device))
+
+            mock_to_thread.assert_called_once_with(
+                CudaInferencer,
+                architecture=fxt_model.architecture,
+                ckpt_path="/path/to/checkpoint/model.ckpt",
+                device=device,
+            )
+
+    def test_load_inference_model_on_missing_cuda_device(self, fxt_model_service, fxt_model):
+        """A CUDA device that does not exist is reported, so that the default device can be used."""
+        with (
+            patch("services.model_service.ModelBinaryRepository"),
+            patch("services.model_service.asyncio.to_thread", side_effect=RuntimeError("invalid device ordinal")),
+            patch("services.model_service.SystemService.is_device_supported_for_inference", return_value=False),
+            pytest.raises(DeviceNotFoundError),
+        ):
+            asyncio.run(fxt_model_service.load_inference_model(fxt_model, "CUDA-7"))
 
     def test_load_inference_model_unsupported_format(self, fxt_model_service, fxt_model):
         """Test loading inference model with unsupported format."""
@@ -342,7 +399,7 @@ class TestModelService:
         fxt_openvino_inferencer.predict.return_value.pred_label.item.return_value = 0
         fxt_openvino_inferencer.predict.return_value.pred_score.item.return_value = 0.1
 
-        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes)
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes, "patchcore")
 
         assert "anomaly_map" in result
         assert result["label"] == PredictionLabel.NORMAL
@@ -375,12 +432,45 @@ class TestModelService:
         fxt_openvino_inferencer.predict.return_value.pred_label.item.return_value = 1
         fxt_openvino_inferencer.predict.return_value.pred_score.item.return_value = 0.9
 
-        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes)
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, fxt_image_bytes, "patchcore")
 
         assert "anomaly_map" in result
         assert result["label"] == PredictionLabel.ANOMALOUS
         assert result["score"] == 0.9
         assert isinstance(result["anomaly_map"], str)  # Should be base64 encoded
+
+    @pytest.mark.parametrize("mode", ["RGB", "RGBA"])
+    def test_run_prediction_pipeline_predicts_on_rgb(self, fxt_openvino_inferencer, mode):
+        """Models are trained on RGB images, so the colors of an uploaded image must not be swapped."""
+        color = (200, 100, 20)
+        image = Image.new(mode, (4, 4), color if mode == "RGB" else (*color, 255))
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        prediction = fxt_openvino_inferencer.predict.return_value
+        prediction.anomaly_map = np.zeros((1, 4, 4))
+        prediction.pred_label.item.return_value = 0
+        prediction.pred_score.item.return_value = 0.1
+
+        ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue(), "patchcore")
+
+        predicted_image = fxt_openvino_inferencer.predict.call_args.args[0]
+        assert predicted_image.shape == (4, 4, 3)
+        assert tuple(predicted_image[0, 0]) == color
+
+    def test_run_prediction_pipeline_places_cropped_anomaly_map(self, fxt_openvino_inferencer):
+        """Dinomaly only sees the center of the image, so its anomaly map must not be stretched over all of it."""
+        buffer = BytesIO()
+        Image.new("RGB", (4, 4)).save(buffer, format="PNG")
+        prediction = fxt_openvino_inferencer.predict.return_value
+        prediction.anomaly_map = np.ones((1, 392, 392))
+        prediction.pred_label.item.return_value = 1
+        prediction.pred_score.item.return_value = 0.9
+
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue(), "dinomaly")
+
+        heatmap = Image.open(BytesIO(base64.b64decode(result["anomaly_map"])))
+        assert heatmap.size == (448, 448)
+        assert heatmap.getchannel("A").getbbox() == (28, 28, 420, 420)
 
     @patch("services.model_service.cv2.imdecode")
     @patch("services.model_service.cv2.cvtColor")
@@ -393,7 +483,7 @@ class TestModelService:
 
         # This should handle the case where imdecode returns None
         with pytest.raises(ValueError, match="Failed to decode image"):
-            ModelService._run_prediction_pipeline(fxt_openvino_inferencer, empty_bytes)
+            ModelService._run_prediction_pipeline(fxt_openvino_inferencer, empty_bytes, "patchcore")
 
     @patch("services.model_service.cv2.imdecode")
     @patch("services.model_service.cv2.cvtColor")
@@ -415,7 +505,7 @@ class TestModelService:
         fxt_openvino_inferencer.predict.return_value.pred_label.item.return_value = 0
         fxt_openvino_inferencer.predict.return_value.pred_score.item.return_value = 0.123456789
 
-        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, b"test_image")
+        result = ModelService._run_prediction_pipeline(fxt_openvino_inferencer, b"test_image", "patchcore")
 
         # Verify score precision handling
         assert result["score"] == 0.123456789

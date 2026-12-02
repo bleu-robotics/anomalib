@@ -40,7 +40,11 @@ export const usePatchPipeline = (project_id: string) => {
             }
         },
         meta: {
-            invalidates: [['get', '/api/projects/{project_id}/pipeline', { params: { path: { project_id } } }]],
+            invalidates: [
+                ['get', '/api/projects/{project_id}/pipeline', { params: { path: { project_id } } }],
+                // Connecting a source can activate the pipeline
+                ['get', '/api/active-pipeline'],
+            ],
         },
     });
 };

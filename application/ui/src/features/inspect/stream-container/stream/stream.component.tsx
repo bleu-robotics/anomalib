@@ -16,6 +16,10 @@ import { Fps } from '../fps/fps.component';
 
 import classes from './stream.module.scss';
 
+const SIZE_CHECK_INTERVAL_MS = 200;
+
+// The resolution of the source can change while streaming, and not every browser fires an event for it:
+// Chromium only fires `load` for the first frame of an MJPEG stream.
 const useSetTargetSizeBasedOnImage = (
     setSize: Dispatch<SetStateAction<{ width: number; height: number }>>,
     imageRef: RefObject<HTMLImageElement | null>,
@@ -23,46 +27,23 @@ const useSetTargetSizeBasedOnImage = (
 ) => {
     useEffect(() => {
         const image = imageRef.current;
-        if (!image) return;
+        if (!image || !streamUrl) return;
 
         const updateSize = () => {
-            if (image.naturalWidth && image.naturalHeight) {
-                setSize({ width: image.naturalWidth, height: image.naturalHeight });
+            const { naturalWidth: width, naturalHeight: height } = image;
+
+            if (width && height) {
+                setSize((current) =>
+                    current.width === width && current.height === height ? current : { width, height }
+                );
             }
         };
 
-        const resizeObserver = new ResizeObserver(updateSize);
         image.addEventListener('load', updateSize);
-        resizeObserver.observe(image);
+        const interval = setInterval(updateSize, SIZE_CHECK_INTERVAL_MS);
 
         return () => {
             image.removeEventListener('load', updateSize);
-            resizeObserver.disconnect();
-        };
-    }, [setSize, imageRef, streamUrl]);
-
-    useEffect(() => {
-        const image = imageRef.current;
-        if (!image || !streamUrl) {
-            return;
-        }
-
-        let attempts = 0;
-        const maxAttempts = 20;
-        const interval = setInterval(() => {
-            if (image.naturalWidth && image.naturalHeight) {
-                setSize({ width: image.naturalWidth, height: image.naturalHeight });
-                clearInterval(interval);
-                return;
-            }
-
-            attempts += 1;
-            if (attempts >= maxAttempts) {
-                clearInterval(interval);
-            }
-        }, 200);
-
-        return () => {
             clearInterval(interval);
         };
     }, [setSize, imageRef, streamUrl]);
@@ -108,11 +89,11 @@ export const Stream = () => {
         },
     });
 
-    const handleCaptureFrame = async () => {
+    const handleCaptureFrame = async (isAnomalous: boolean) => {
         setHasCaptureAnimation(true);
 
         await captureImageMutation.mutateAsync({
-            params: { path: { project_id: projectId } },
+            params: { path: { project_id: projectId }, query: { is_anomalous: isAnomalous } },
         });
     };
 
@@ -162,9 +143,18 @@ export const Stream = () => {
             </ZoomTransform>
 
             {status === 'connected' && (
-                <Button onPress={handleCaptureFrame} variant='primary' UNSAFE_className={classes.captureButton}>
-                    Capture
-                </Button>
+                <Flex gap='size-200'>
+                    <Button
+                        onPress={() => handleCaptureFrame(false)}
+                        variant='primary'
+                        UNSAFE_className={classes.captureButton}
+                    >
+                        Capture normal
+                    </Button>
+                    <Button onPress={() => handleCaptureFrame(true)} variant='negative'>
+                        Capture anomalous
+                    </Button>
+                </Flex>
             )}
         </Flex>
     );

@@ -75,6 +75,23 @@ describe('TrainModelButton', () => {
         expect(screen.getByRole('button', { name: /start/i })).toBeDisabled();
     });
 
+    it('does not count anomalous images', async () => {
+        server.use(
+            http.get('/api/projects/{project_id}/images', ({ request }) => {
+                const isAnomalous = new URL(request.url).searchParams.get('is_anomalous');
+                const total = isAnomalous === 'false' ? REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING - 1 : 100;
+
+                return HttpResponse.json({ media: [], pagination: { offset: 0, limit: 1, count: 0, total } });
+            })
+        );
+
+        render(<TrainModelButton />);
+
+        expect(await screen.findByRole('button', { name: /train model/i })).toBeDisabled();
+        await userEvent.click(await screen.findByRole('button', { name: /info/i }));
+        expect(await screen.findByText('Add 1 more normal image to start training.')).toBeVisible();
+    });
+
     it('enables the train button when pagination total has enough normal images', async () => {
         mockImages(1, REQUIRED_NUMBER_OF_NORMAL_IMAGES_TO_TRIGGER_TRAINING);
         mockTrainModelDialogResources();

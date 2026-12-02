@@ -133,6 +133,12 @@ export const ModelDetail = ({ model, isActiveModel, onBack }: ModelDetailProps) 
                                     <span className={classes.infoValue}>{model.backbone}</span>
                                 </div>
                             )}
+                            {model.job?.message && (
+                                <div className={classes.infoItem}>
+                                    <span className={classes.infoLabel}>Training Result</span>
+                                    <span className={classes.infoValue}>{model.job.message}</span>
+                                </div>
+                            )}
                         </div>
                     </Flex>
                 </View>

@@ -247,6 +247,18 @@ class SyntheticAnomalyDataset(AnomalibDataset):
         self._cleanup = False
         return new
 
+    def __getstate__(self) -> dict:
+        """Return state for pickling, without ownership of the temporary directory.
+
+        Dataloader workers started with ``spawn`` receive a pickled copy of the
+        dataset. Only the original instance may delete the directory, otherwise
+        the first worker to exit removes files that are still in use.
+
+        Returns:
+            State dictionary with cleanup disabled.
+        """
+        return {**self.__dict__, "_cleanup": False}
+
     def __del__(self) -> None:
         """Clean up temporary directory when dataset object is deleted."""
         if self._cleanup:

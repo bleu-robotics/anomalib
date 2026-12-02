@@ -33,6 +33,8 @@ export const SourceMenu = ({ id, name, isConnected, onEdit }: SourceMenuProps) =
             invalidates: [
                 ['get', '/api/projects/{project_id}/sources', { params: { path: { project_id: projectId } } }],
                 ['get', '/api/projects/{project_id}/pipeline', { params: { path: { project_id: projectId } } }],
+                // Connecting a source can activate the pipeline
+                ['get', '/api/active-pipeline'],
             ],
         },
     });

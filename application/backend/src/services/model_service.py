@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
+from multiprocessing.queues import Queue as QueueClass
 from multiprocessing.synchronize import Event as EventClass
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -33,6 +34,9 @@ from services import ResourceNotFoundError
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.exceptions import DeviceNotFoundError, ResourceType
 from services.system_service import SystemService
+from utils.center_crop import pad_to_full_image
+from utils.cuda_inferencer import CudaInferencer, release_cuda_memory
+from utils.model_variants import resolve_model_variant
 
 DEFAULT_DEVICE = "CPU"
 
@@ -58,8 +62,13 @@ class ModelService:
     to maintain event loop responsiveness.
     """
 
-    def __init__(self, mp_model_reload_event: EventClass | None = None) -> None:
+    def __init__(
+        self,
+        mp_model_reload_event: EventClass | None = None,
+        mp_model_unload_queue: QueueClass | None = None,
+    ) -> None:
         self._mp_model_reload_event = mp_model_reload_event
+        self._mp_model_unload_queue = mp_model_unload_queue
 
     def activate_model(self) -> None:
         """Notify workers to (re)load the active model.
@@ -73,6 +82,22 @@ class ModelService:
         except Exception as e:
             # Best-effort signaling; avoid bubbling up to API layer
             logger.debug(f"Failed to signal model reload event: {e}")
+
+    def unload_model(
+        self, model_id: UUID, cached_models: dict[UUID, OpenVINOInferencer | CudaInferencer] | None = None
+    ) -> None:
+        """Unload a model from memory, in this process and in the inference worker.
+
+        Does nothing if the model is not loaded. The model is loaded again the next time it is used.
+
+        Args:
+            model_id: ID of the model to unload
+            cached_models: Models loaded in this process
+        """
+        if cached_models is not None and cached_models.pop(model_id, None) is not None:
+            release_cuda_memory()
+        if self._mp_model_unload_queue is not None:
+            self._mp_model_unload_queue.put(model_id)
 
     @staticmethod
     async def create_model(model: Model) -> Model:
@@ -225,7 +250,8 @@ class ModelService:
         """Run the export process in a separate thread."""
         # Setup engine
         engine = Engine()
-        model_module = get_model(architecture)
+        anomalib_model_name, _ = resolve_model_variant(architecture)
+        model_module = get_model(anomalib_model_name)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -247,8 +273,8 @@ class ModelService:
         return export_zip_path
 
     @classmethod
-    async def load_inference_model(cls, model: Model, device: str | None = None) -> OpenVINOInferencer:
-        """Load a model for inference using the anomalib OpenVINO inferencer.
+    async def load_inference_model(cls, model: Model, device: str | None = None) -> OpenVINOInferencer | CudaInferencer:
+        """Load a model for inference, with PyTorch on CUDA devices and with OpenVINO otherwise.
 
         Args:
             model: The model to load
@@ -258,9 +284,16 @@ class ModelService:
             raise NotImplementedError(f"Model format {model.format} is not supported for inference at this moment.")
 
         model_bin_repo = ModelBinaryRepository(project_id=model.project_id, model_id=model.id)
-        model_path = model_bin_repo.get_weights_file_path(name="model.xml")
         device_name = device or DEFAULT_DEVICE
         try:
+            if CudaInferencer.is_cuda_device(device_name):
+                return await asyncio.to_thread(
+                    CudaInferencer,
+                    architecture=model.architecture,
+                    ckpt_path=model_bin_repo.get_weights_file_path(name=os.path.join("checkpoint", "model.ckpt")),
+                    device=device_name,
+                )
+            model_path = model_bin_repo.get_weights_file_path(name="model.xml")
             return await asyncio.to_thread(
                 OpenVINOInferencer,
                 path=model_path,
@@ -277,7 +310,7 @@ class ModelService:
         cls,
         model: Model,
         image_bytes: bytes,
-        cached_models: dict[UUID, OpenVINOInferencer] | None = None,
+        cached_models: dict[UUID, OpenVINOInferencer | CudaInferencer] | None = None,
         device: str | None = None,
     ) -> PredictionResponse:
         """Run prediction on an image using the specified model.
@@ -311,12 +344,16 @@ class ModelService:
 
         # Run entire prediction pipeline in a single thread
         # This includes image processing, model inference, and result processing
-        response_data = await asyncio.to_thread(cls._run_prediction_pipeline, inference_model, image_bytes)
+        response_data = await asyncio.to_thread(
+            cls._run_prediction_pipeline, inference_model, image_bytes, model.architecture
+        )
 
         return PredictionResponse(**response_data)
 
     @staticmethod
-    def _run_prediction_pipeline(inference_model: OpenVINOInferencer, image_bytes: bytes) -> dict:
+    def _run_prediction_pipeline(
+        inference_model: OpenVINOInferencer | CudaInferencer, image_bytes: bytes, architecture: str
+    ) -> dict:
         """Run the complete prediction pipeline in a single thread."""
         # Process image
         npd = np.frombuffer(image_bytes, np.uint8)
@@ -324,9 +361,10 @@ class ModelService:
         if numpy_image is None:
             raise ValueError("Failed to decode image")
 
-        # Remove alpha channel
-        if len(numpy_image.shape) == 3 and numpy_image.shape[-1] == 4:
-            numpy_image = cv2.cvtColor(numpy_image, cv2.COLOR_RGBA2RGB)
+        # Models are trained on RGB images, while OpenCV decodes to BGR(A)
+        if len(numpy_image.shape) == 3:
+            conversion = cv2.COLOR_BGRA2RGB if numpy_image.shape[-1] == 4 else cv2.COLOR_BGR2RGB
+            numpy_image = cv2.cvtColor(numpy_image, conversion)
 
         # Run prediction
         pred = inference_model.predict(numpy_image)
@@ -336,6 +374,7 @@ class ModelService:
             raise ValueError("Prediction returned no anomaly map")
 
         arr = pred.anomaly_map.squeeze()  # Remove dimensions of size 1
+        arr = pad_to_full_image(arr, architecture)  # Some models only see the center of the image
         arr_scaled = (arr * 255).astype(np.uint8)  # Scale to 0-255 and convert to uint8
         # convert to color map
         heatmap = cv2.applyColorMap(arr_scaled, cv2.COLORMAP_JET)

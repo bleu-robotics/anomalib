@@ -366,6 +366,40 @@ class TestPipelineService:
         assert result == updated_pipeline
         fxt_model_service.activate_model.assert_called_once()
 
+    @pytest.mark.parametrize(
+        "status,partial_config,has_active_pipeline,expect_activated",
+        [
+            (PipelineStatus.IDLE, {"source_id": "source"}, False, True),
+            (PipelineStatus.IDLE, {"source_id": "source"}, True, False),  # must not take over another project
+            (PipelineStatus.IDLE, {"source_id": None}, False, False),  # source disconnected
+            (PipelineStatus.IDLE, {"model_id": "model"}, False, False),
+            (PipelineStatus.RUNNING, {"source_id": "source"}, True, False),  # must not stop inference
+        ],
+    )
+    def test_update_pipeline_activates_on_source_connection(
+        self,
+        fxt_pipeline_service,
+        fxt_pipeline,
+        fxt_pipeline_repository,
+        status,
+        partial_config,
+        has_active_pipeline,
+        expect_activated,
+    ):
+        """Test that connecting a source activates an idle pipeline if no other pipeline is active."""
+        pipeline = fxt_pipeline.model_copy(update={"status": status})
+        fxt_pipeline_repository.get_by_id.return_value = pipeline
+        fxt_pipeline_repository.get_active_pipeline.return_value = fxt_pipeline if has_active_pipeline else None
+        fxt_pipeline_repository.update.return_value = pipeline
+
+        with patch("services.pipeline_service.PipelineRepository") as mock_repo_class:
+            mock_repo_class.return_value = fxt_pipeline_repository
+
+            asyncio.run(fxt_pipeline_service.update_pipeline(pipeline.project_id, partial_config))
+
+        expected = partial_config | ({"status": PipelineStatus.ACTIVE} if expect_activated else {})
+        fxt_pipeline_repository.update.assert_called_once_with(pipeline, expected)
+
     def test_get_active_pipeline(self, fxt_pipeline, fxt_pipeline_repository):
         """Test getting the active pipeline from the database."""
         fxt_pipeline_repository.get_active_pipeline.return_value = fxt_pipeline

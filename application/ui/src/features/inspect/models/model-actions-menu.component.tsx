@@ -37,12 +37,15 @@ export const ModelActionsMenu = ({ model, selectedModelId }: ModelActionsMenuPro
         },
     });
 
+    const unloadModelMutation = $api.useMutation('post', '/api/projects/{project_id}/models/{model_id}:unload');
+
     const hasJobActions = Boolean(model.job?.id);
     const hasCompletedStatus = model.status === 'Completed';
     const canDeleteModel = hasCompletedStatus && model.id !== selectedModelId;
+    const canUnloadModel = hasCompletedStatus && model.id !== selectedModelId;
     const canDeleteJob =
         model.status !== 'Completed' && (model.job?.status === 'failed' || model.job?.status === 'canceled');
-    const shouldShowMenu = hasJobActions || canDeleteModel || canDeleteJob;
+    const shouldShowMenu = hasJobActions || canDeleteModel || canUnloadModel || canDeleteJob;
 
     if (!shouldShowMenu) {
         return null;
@@ -54,6 +57,9 @@ export const ModelActionsMenu = ({ model, selectedModelId }: ModelActionsMenuPro
     }
     if (deleteModelMutation.isPending) {
         disabledMenuKeys.push('delete');
+    }
+    if (unloadModelMutation.isPending) {
+        disabledMenuKeys.push('unload');
     }
     if (deleteJobMutation.isPending) {
         disabledMenuKeys.push('delete-job');
@@ -119,6 +125,20 @@ export const ModelActionsMenu = ({ model, selectedModelId }: ModelActionsMenuPro
         );
     };
 
+    const handleUnloadModel = () => {
+        unloadModelMutation.mutate(
+            { params: { path: { project_id: projectId, model_id: model.id } } },
+            {
+                onSuccess: () => {
+                    toast({ type: 'success', message: `Model "${model.name}" has been unloaded from memory.` });
+                },
+                onError: () => {
+                    toast({ type: 'error', message: `Failed to unload "${model.name}" from memory.` });
+                },
+            }
+        );
+    };
+
     const handleActivateModel = () => {
         void patchPipeline.mutateAsync(
             { params: { path: { project_id: projectId } }, body: { model_id: model.id } },
@@ -151,6 +171,9 @@ export const ModelActionsMenu = ({ model, selectedModelId }: ModelActionsMenuPro
                         if (actionKey === 'cancel' && model.job?.id) {
                             void handleCancelJob();
                         }
+                        if (actionKey === 'unload' && canUnloadModel) {
+                            handleUnloadModel();
+                        }
                         if (actionKey === 'delete' && canDeleteModel) {
                             setOpenDialog('delete');
                         }
@@ -167,6 +190,7 @@ export const ModelActionsMenu = ({ model, selectedModelId }: ModelActionsMenuPro
                     {model.job?.status === 'pending' || model.job?.status === 'running' ? (
                         <Item key='cancel'>Cancel training</Item>
                     ) : null}
+                    {canUnloadModel ? <Item key='unload'>Unload from memory</Item> : null}
                     {canDeleteModel ? <Item key='delete'>Delete model</Item> : null}
                     {canDeleteJob ? <Item key='delete-job'>Delete</Item> : null}
                 </Menu>

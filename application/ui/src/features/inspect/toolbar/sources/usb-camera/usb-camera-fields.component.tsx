@@ -9,6 +9,8 @@ import { Refresh } from '@geti-ui/ui/icons';
 import { isEmpty } from 'lodash-es';
 
 import { UsbCameraSourceConfig } from '../util';
+import { UsbCameraSettings } from './usb-camera-settings.component';
+import { usbCameraSettingsKey } from './utils';
 
 type UsbCameraFieldsProps = {
     defaultState: UsbCameraSourceConfig;
@@ -89,6 +91,8 @@ export const UsbCameraFields = ({ defaultState }: UsbCameraFieldsProps) => {
                     {isRefetching ? <Loading mode={'inline'} size='S' /> : <Refresh />}
                 </ActionButton>
             </Flex>
+
+            <UsbCameraSettings key={usbCameraSettingsKey(defaultState)} defaultState={defaultState} />
         </Flex>
     );
 };
