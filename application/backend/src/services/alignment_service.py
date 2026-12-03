@@ -28,6 +28,7 @@ CAD_FILE = "cad"  # + the uploaded file's extension
 CAD_EXTENSIONS = (".stl", ".obj", ".ply", ".off", ".glb")
 MODEL_FOLDER = "alignment"
 _lock = threading.Lock()
+_aligners: dict[tuple[str, int], object] = {}
 
 
 class AlignmentError(ValueError):
@@ -56,6 +57,16 @@ def _cad(path: str, mtime: float):  # noqa: ARG001  # mtime: a new upload is a n
     from alignment.cad import CadModel  # noqa: PLC0415
 
     return CadModel(path)
+
+
+def release_region_finder() -> None:
+    """Free SAM2's memory, e.g. before training on the GPU; it is loaded again when next needed."""
+    _aligners.clear()
+    _region_finder.cache_clear()
+    import torch  # noqa: PLC0415
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def aligner_for(folder: str | Path, height: int, guided: bool = True):  # noqa: ANN201
@@ -97,9 +108,6 @@ def aligner_for(folder: str | Path, height: int, guided: bool = True):  # noqa: 
         z_range=(0.5 * cad.extent, 50 * cad.extent),
         fallback=False,
     )
-
-
-_aligners: dict[tuple[str, int], object] = {}
 
 
 def cached_aligner(folder: str, height: int):  # noqa: ANN201
@@ -296,4 +304,5 @@ class AlignmentService:
                 continue
             cv2.imwrite(str(path.with_suffix(".png")), cv2.cvtColor(result.image, cv2.COLOR_RGB2BGR))
             aligned += 1
+        release_region_finder()  # the model trained next needs the memory
         return aligned, removed
