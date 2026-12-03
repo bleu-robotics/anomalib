@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Dataset as DatasetIcon, Models as ModelsIcon } from '@anomalib-studio/icons';
+import { BuildIcon as AlignmentIcon, Dataset as DatasetIcon, Models as ModelsIcon } from '@anomalib-studio/icons';
 import { Flex, Grid, ToggleButton, View } from '@geti-ui/ui';
 import { useSearchParams } from 'react-router';
 
+import { Alignment } from './alignment/alignment.component';
 import { Dataset } from './dataset/dataset.component';
 import { FeedbackButton } from './feedback';
 import { Models } from './models/models.component';
@@ -16,6 +17,7 @@ import styles from './sidebar.module.scss';
 const TABS = [
     { label: 'Dataset', icon: <DatasetIcon />, content: <Dataset /> },
     { label: 'Models', icon: <ModelsIcon />, content: <Models /> },
+    { label: 'Alignment', icon: <AlignmentIcon />, content: <Alignment /> },
     /* TODO: Add Stats tab implementation. See GitHub issue 
     https://github.com/open-edge-platform/anomalib/issues/3173 */
     /* { label: 'Stats', icon: <Stats />, content: <>Stats</> }, */

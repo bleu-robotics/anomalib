@@ -23,7 +23,8 @@ export const LabelScore = ({ label, score }: LabelProps) => {
             gap={'size-50'}
         >
             <Text>{label}</Text>
-            <Text>{formatter.format(score)}</Text>
+            {/* a part that could not be aligned with its CAD has no score */}
+            {label.toLowerCase() !== 'not inspected' && <Text>{formatter.format(score)}</Text>}
         </Flex>
     );
 };
