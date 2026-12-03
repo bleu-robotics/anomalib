@@ -23,7 +23,10 @@ import {
 import { useQueryState } from 'nuqs';
 import type { SchemaAlignmentPreview } from 'src/api/openapi-spec';
 
+import { getThumbnailUrl } from '../utils';
+
 const CAD_EXTENSIONS = ['.stl', '.obj', '.ply', '.off', '.glb'];
+const SELECTED = 'var(--spectrum-global-color-blue-500)';
 
 const showError = (error: unknown) => {
     const detail = (error as { detail?: unknown } | undefined)?.detail;
@@ -64,11 +67,15 @@ const PreviewImages = ({ preview }: { preview: SchemaAlignmentPreview }) => {
 /** A project's alignment of parts with their CAD: each image is redrawn from a standard camera for the model. */
 export const Alignment = () => {
     const { projectId } = useProjectIdentifier();
-    const [selectedMediaItemId] = useQueryState('selectedMediaItemId');
+    const [datasetSelection] = useQueryState('selectedMediaItemId');
+    const [selectedMediaItemId, setSelectedMediaItemId] = useState<string | null>(datasetSelection);
     const [preview, setPreview] = useState<SchemaAlignmentPreview | null>(null);
 
     const path = { params: { path: { project_id: projectId } } };
     const { data: settings, isLoading } = $api.useQuery('get', '/api/projects/{project_id}/alignment', path);
+    const { data: images } = $api.useQuery('get', '/api/projects/{project_id}/images', {
+        params: { path: { project_id: projectId }, query: { limit: 50, offset: 0 } },
+    });
 
     const update = $api.useMutation('patch', '/api/projects/{project_id}/alignment', {
         onError: showError,
@@ -189,7 +196,32 @@ export const Alignment = () => {
                         Check the selected image
                     </Button>
                 </Flex>
-                {!selectedMediaItemId && <Text>Select an image in the dataset first.</Text>}
+                <Text>{selectedMediaItemId ? 'Selected image:' : 'Select an image:'}</Text>
+                <Flex gap={'size-50'} wrap>
+                    {images?.media.map((media, index) => (
+                        <button
+                            key={media.id}
+                            type='button'
+                            aria-label={`Image ${index + 1}${media.is_anomalous ? ', anomalous' : ''}`}
+                            aria-pressed={media.id === selectedMediaItemId}
+                            onClick={() => setSelectedMediaItemId(media.id ?? null)}
+                            style={{
+                                padding: 0,
+                                cursor: 'pointer',
+                                border: `2px solid ${media.id === selectedMediaItemId ? SELECTED : 'transparent'}`,
+                                background: 'none',
+                            }}
+                        >
+                            <img
+                                src={getThumbnailUrl(media)}
+                                alt=''
+                                width={56}
+                                height={42}
+                                style={{ objectFit: 'cover' }}
+                            />
+                        </button>
+                    ))}
+                </Flex>
             </Flex>
 
             {settings.guess && (

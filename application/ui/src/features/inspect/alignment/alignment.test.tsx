@@ -3,6 +3,7 @@
 
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { getMockedMediaItem } from 'mocks/mock-media-item';
 import { HttpResponse } from 'msw';
 import { useQueryState } from 'nuqs';
 import type { SchemaAlignmentSettings } from 'src/api/openapi-spec';
@@ -90,6 +91,32 @@ describe('Alignment', () => {
         expect(await screen.findByText('Aligned, edge score 0.83')).toBeVisible();
         expect(referenceSpy).toHaveBeenCalledWith({ media_id: 'media-1' });
         expect(screen.getByRole('img', { name: 'The part with the fitted CAD' })).toBeVisible();
+    });
+
+    it('lets an image be picked in the panel', async () => {
+        vi.mocked(useQueryState).mockReturnValue([null, vi.fn()] as never);
+        const referenceSpy = vi.fn();
+        mockSettings({ cad_filename: 'part.stl', focal_length: 616 });
+        server.use(
+            http.get('/api/projects/{project_id}/images', () =>
+                HttpResponse.json({
+                    media: [getMockedMediaItem({ id: 'media-7' })],
+                    pagination: { offset: 0, limit: 50, count: 1, total: 1 },
+                })
+            ),
+            http.post('/api/projects/{project_id}/alignment:reference', async ({ request }) => {
+                referenceSpy(await request.json());
+                return HttpResponse.json({ status: 'no_part' });
+            })
+        );
+
+        render(<Alignment />);
+        const reference = await screen.findByRole('button', { name: 'Use the selected image as reference' });
+        expect(reference).toBeDisabled();
+        await userEvent.click(await screen.findByRole('button', { name: 'Image 1' }));
+        await userEvent.click(reference);
+
+        await waitFor(() => expect(referenceSpy).toHaveBeenCalledWith({ media_id: 'media-7' }));
     });
 
     it('needs a reference before checking an image', async () => {

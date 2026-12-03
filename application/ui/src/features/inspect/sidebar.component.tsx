@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { BuildIcon as AlignmentIcon, Dataset as DatasetIcon, Models as ModelsIcon } from '@anomalib-studio/icons';
+import { PipelineLink as AlignmentIcon, Dataset as DatasetIcon, Models as ModelsIcon } from '@anomalib-studio/icons';
 import { Flex, Grid, ToggleButton, View } from '@geti-ui/ui';
 import { useSearchParams } from 'react-router';
 
