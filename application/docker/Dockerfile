@@ -82,7 +82,8 @@ FROM anomalib-studio-base AS anomalib-studio-cpu
 WORKDIR /app/application/backend
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --extra cpu
+    uv sync --frozen --extra cpu \
+    && ./install_alignment.sh
 
 EXPOSE 8000
 
@@ -116,7 +117,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app/application/backend
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --extra cu130
+    uv sync --frozen --extra cu130 \
+    && ./install_alignment.sh
 
 #------------------------------------------
 # Anomalib Studio CUDA intermediate stage to cleanup CUDA non-distributable dependencies
@@ -237,7 +239,8 @@ RUN apt-get update \
 WORKDIR /app/application/backend
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --extra xpu
+    uv sync --frozen --extra xpu \
+    && ./install_alignment.sh
 
 # CUDA EULA Compliance Cleanup
 RUN find /app/application/backend/.venv -type d -path "*/triton/backends/nvidia" -exec rm -rf {} + 2>/dev/null || true
