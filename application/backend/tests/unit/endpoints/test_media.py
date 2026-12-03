@@ -183,3 +183,19 @@ def test_delete_media_invalid_id(fxt_client, fxt_media_service):
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     fxt_media_service.delete_media.assert_not_called()
+
+
+def test_export_dataset(fxt_client, fxt_media_service, tmp_path):
+    """The zip is downloaded, then deleted from the server."""
+    project_id = uuid4()
+    zip_path = tmp_path / "export.zip"
+    zip_path.write_bytes(b"PK\x05\x06" + b"\x00" * 18)  # empty zip
+    fxt_media_service.export_dataset.return_value = zip_path
+
+    response = fxt_client.get(f"/api/projects/{project_id}/images:export")
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.headers["content-type"] == "application/zip"
+    assert response.content == b"PK\x05\x06" + b"\x00" * 18
+    assert not zip_path.exists()
+    fxt_media_service.export_dataset.assert_called_once_with(project_id=project_id)

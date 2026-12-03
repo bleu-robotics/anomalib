@@ -10,11 +10,17 @@ import { server } from 'src/msw-node-setup';
 
 import { render } from '../../../../tests/utils';
 import { StatusBarProvider } from '../footer/status-bar/status-bar-context';
+import { downloadBlob } from '../utils';
 import { Dataset } from './dataset.component';
 
 // The grid is virtualized, which needs a layout that jsdom does not provide
 vi.mock('src/components/virtualizer-grid-layout/virtualizer-grid-layout.component', () => ({
     VirtualizerGridLayout: () => null,
+}));
+
+vi.mock('../utils', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../utils')>()),
+    downloadBlob: vi.fn(),
 }));
 
 const mockImages = ({ normal, anomalous }: { normal: number; anomalous: number }) => {
@@ -82,5 +88,39 @@ describe('Dataset', () => {
         await waitFor(() => {
             expect(uploadSpy).toHaveBeenCalledExactlyOnceWith(isAnomalous);
         });
+    });
+
+    it('downloads the dataset as a zip file', async () => {
+        mockImages({ normal: 3, anomalous: 1 });
+        server.use(
+            http.get('/api/projects/{project_id}', () =>
+                HttpResponse.json({ id: 'project-id', name: 'Housing line 2' })
+            ),
+            http.get('/api/projects/{project_id}/images:export', () =>
+                HttpResponse.arrayBuffer(new TextEncoder().encode('zip').buffer, {
+                    headers: { 'Content-Type': 'application/zip' },
+                })
+            )
+        );
+
+        renderDataset();
+
+        const button = await screen.findByRole('button', { name: 'Export dataset' });
+        await waitFor(() => expect(button).toBeEnabled());
+        await userEvent.click(button);
+
+        await waitFor(() => {
+            expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), 'housing_line_2_dataset.zip');
+        });
+    });
+
+    it('cannot export an empty dataset', async () => {
+        mockImages({ normal: 0, anomalous: 0 });
+
+        renderDataset();
+
+        const normalTab = await screen.findByRole('tab', { name: 'Normal' });
+        await waitFor(() => expect(normalTab).toHaveTextContent('Normal (0)'));
+        expect(screen.getByRole('button', { name: 'Export dataset' })).toBeDisabled();
     });
 });
