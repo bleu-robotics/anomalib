@@ -8,7 +8,7 @@ import pytest
 from alignment.cad import Guess
 from alignment.fit import Fit, fit_region, polish, within
 from alignment.geometry import FLIP, angle_between, project, rodrigues
-from alignment.pipeline import Aligner, Status
+from alignment.pipeline import Aligner, Alignment, Status
 from alignment.redraw import FILL, StandardView
 from alignment.regions import deduplicate
 
@@ -152,3 +152,17 @@ def test_the_cad_alone_decides_what_is_the_part_unless_asked(cad, guess, mask_wi
     full = aligner._finish(image, Fit(guess, T, 1.0, 1.0), [mask], {})
 
     assert result.valid.sum() / full.valid.sum() == pytest.approx(kept, abs=0.2)
+
+
+def test_follow_recovers_a_part_moved_since_the_last_frame(cad, guess):
+    R_true = rodrigues([0, 0, 0.1]) @ guess
+    image, mask = photo(cad, R_true, T)
+    moved = Alignment(
+        Status.ALIGNED, Fit(rodrigues([0.06, -0.08, 0.1]) @ R_true, T + np.array([6.0, -5.0, 4.0]), 1.0, 1.0)
+    )
+
+    result = _aligner(cad, guess, [mask]).follow(image, moved)
+
+    assert result.status == Status.ALIGNED
+    assert angle_between(result.fit.R, R_true) < 1.5
+    assert np.linalg.norm(result.fit.t - T) < 2.0

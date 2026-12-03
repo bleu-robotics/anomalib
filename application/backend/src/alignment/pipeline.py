@@ -102,7 +102,15 @@ class Aligner:
         box = (max(0, xs.min() - pad), max(0, ys.min() - pad), min(w - 1, xs.max() + pad), min(h - 1, ys.max() + pad))
         region = self.regions.box(image, box)
         times["regions"] = time.perf_counter() - t0
-        return self._finish(image, last.fit, [region], times)
+        t0 = time.perf_counter()
+        # refined from the last pose as a start of the search is: on the region's outline, then on the edges
+        fit = (
+            fit_region(self.cad, region, self.f, image, [(last.fit.R, last.fit.t)], 1, self.z_range)
+            if (region.sum() >= 50)
+            else None
+        )
+        times["fit"] = time.perf_counter() - t0
+        return self._finish(image, fit or last.fit, [region], times)
 
     def _finish(self, image: np.ndarray, fit: Fit | None, regions: list[np.ndarray], times: dict) -> Alignment:
         if fit is None:
