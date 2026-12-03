@@ -98,9 +98,8 @@ class StandardView:
         X = np.stack([(u - (width - 1) / 2) / f * zz, (v - (height - 1) / 2) / f * zz, zz], 1)
         X0 = (X - fit.t) @ fit.R @ self.rotation.T + self.t  # photo camera -> CAD -> standard camera
         c = (self.size - 1) / 2
-        sx = (X0[:, 0] / X0[:, 2] * self.f + c).astype(np.float32)
-        sy = (X0[:, 1] / X0[:, 2] * self.f + c).astype(np.float32)
-        sampled = cv2.remap(values.astype(np.float32), sx[:, None], sy[:, None], cv2.INTER_LINEAR, borderValue=0)
-        out = np.zeros((height, width), np.float32)
-        out[v, u] = sampled[:, 0]
+        mx, my = np.full((height, width), -1, np.float32), np.full((height, width), -1, np.float32)
+        mx[v, u], my[v, u] = X0[:, 0] / X0[:, 2] * self.f + c, X0[:, 1] / X0[:, 2] * self.f + c
+        out = cv2.remap(values.astype(np.float32), mx, my, cv2.INTER_LINEAR, borderValue=0)
+        out[~m] = 0
         return out

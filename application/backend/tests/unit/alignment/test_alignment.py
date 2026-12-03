@@ -129,12 +129,14 @@ def test_starts_at_the_guessed_distance_and_keeps_poses_within_its_range(cad, gu
 
 def test_to_photo_carries_a_map_of_the_aligned_view_back_onto_the_part(cad, guess):
     view = StandardView(cad, guess, distance=170.0)
-    image, mask = photo(cad, guess, T)
-    fit = Fit(guess, T, 1.0, 1.0)
+    near = T * np.array([1, 1, 0.5])  # close to the camera: more part pixels than OpenCV's 32767 per dimension
+    image, mask = photo(cad, guess, near)
+    fit = Fit(guess, near, 1.0, 1.0)
     _, valid = view.redraw(image, fit, F, mask)
 
     back = view.to_photo(valid.astype(np.float32), fit, F, WIDTH, HEIGHT)
 
+    assert mask.sum() > 32767
     assert back.shape == (HEIGHT, WIDTH)
     assert (back[~mask] == 0).all()
     assert (back[mask] > 0.5).mean() > 0.8  # all but the trimmed rim
