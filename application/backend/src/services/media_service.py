@@ -1,7 +1,11 @@
 # Copyright (C) 2025-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import os
+import tempfile
+import zipfile
 from io import BytesIO
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -153,6 +157,32 @@ class MediaService:
         await cls._delete_media_file(project_id=project_id, filename=media.filename)
         await cls._delete_media_file(project_id=project_id, filename=thumbnail_filename)
         await ProjectRepository(session).update_dataset_timestamp(project_id=project_id)
+
+    @staticmethod
+    async def export_dataset(project_id: UUID) -> Path:
+        """Write the images of a project to a zip file, in `normal/` and `anomalous/` folders.
+
+        Images are stored as saved, without compression. Images whose file is missing are left out.
+        The caller deletes the returned file.
+        """
+        async with get_async_db_session_ctx() as session:
+            media_repo = MediaRepository(session, project_id=project_id)
+            items = [(item.filename, item.is_anomalous) async for item in media_repo.get_all_streaming()]
+        bin_repo = ImageBinaryRepository(project_id=project_id)
+
+        def _write_zip() -> Path:
+            fd, zip_path = tempfile.mkstemp(suffix=".zip")
+            os.close(fd)
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
+                for filename, is_anomalous in items:
+                    path = bin_repo.get_full_path(filename=filename)
+                    if not os.path.isfile(path):
+                        logger.warning(f"Image file `{filename}` is missing, leaving it out of the export.")
+                        continue
+                    archive.write(path, arcname=f"{'anomalous' if is_anomalous else 'normal'}/{filename}")
+            return Path(zip_path)
+
+        return await asyncio.to_thread(_write_zip)
 
     @classmethod
     async def delete_project_media_db(cls, session: AsyncSession, project_id: UUID, commit: bool = False) -> None:

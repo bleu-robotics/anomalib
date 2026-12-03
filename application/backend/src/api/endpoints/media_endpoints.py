@@ -1,12 +1,14 @@
 # Copyright (C) 2025-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import os
 from typing import Annotated
 from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from api.dependencies import PaginationLimit, get_media_id, get_media_service, get_project_id
 from api.endpoints import API_PREFIX
@@ -40,6 +42,29 @@ async def get_media_list(
     """Endpoint to get list of all media"""
     return await media_service.get_media_list(
         project_id=project_id, limit=limit, offset=offset, is_anomalous=is_anomalous
+    )
+
+
+@media_router.get(
+    "/images:export",
+    responses={
+        status.HTTP_200_OK: {
+            "description": "Zip file of the images, in `normal/` and `anomalous/` folders",
+            "content": {"application/zip": {}},
+        },
+    },
+)
+async def export_dataset(
+    media_service: Annotated[MediaService, Depends(get_media_service)],
+    project_id: Annotated[UUID, Depends(get_project_id)],
+) -> FileResponse:
+    """Download all images of the project, normal and anomalous, as a zip file."""
+    zip_path = await media_service.export_dataset(project_id=project_id)
+    return FileResponse(
+        path=zip_path,
+        filename="dataset.zip",
+        media_type="application/zip",
+        background=BackgroundTask(os.remove, zip_path),
     )
 
 

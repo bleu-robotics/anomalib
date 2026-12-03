@@ -8,6 +8,7 @@ import { useQueryState } from 'nuqs';
 
 import { TrainModelButton } from '../train-model/train-model-button/train-model-button.component';
 import { DatasetList } from './dataset-list.component';
+import { ExportDataset } from './export-dataset.component';
 import { useMediaCount } from './hooks/use-media-count.hook';
 import { UploadImages } from './upload-images.component';
 
@@ -33,6 +34,7 @@ export const Dataset = () => {
                     Dataset
                     <Flex gap='size-200'>
                         <UploadImages isAnomalous={isAnomalous} />
+                        <ExportDataset isDisabled={!normalCount && !anomalousCount} />
                         <TrainModelButton />
                     </Flex>
                 </Flex>

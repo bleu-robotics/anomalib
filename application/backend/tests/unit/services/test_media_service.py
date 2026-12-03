@@ -1,6 +1,7 @@
 # Copyright (C) 2025-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import zipfile
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -360,3 +361,36 @@ class TestMediaService:
             # Deletion removes both files
             asyncio.run(fxt_media_service.delete_media(saved_media.id, fxt_project.id))
             assert mock_bin_repo.delete_file.call_count == 2
+
+    def test_export_dataset(self, fxt_media_service, fxt_project, tmp_path):
+        """Images go to folders by label; missing files are left out."""
+        (tmp_path / "a.jpg").write_bytes(b"normal")
+        (tmp_path / "b.png").write_bytes(b"anomalous")
+        items = [
+            MagicMock(filename="a.jpg", is_anomalous=False),
+            MagicMock(filename="b.png", is_anomalous=True),
+            MagicMock(filename="missing.jpg", is_anomalous=False),
+        ]
+
+        async def _stream():
+            for item in items:
+                yield item
+
+        mock_media_repo = MagicMock()
+        mock_media_repo.get_all_streaming = _stream
+        mock_bin_repo = MagicMock()
+        mock_bin_repo.get_full_path.side_effect = lambda filename: str(tmp_path / filename)
+
+        with (
+            patch("services.media_service.MediaRepository", return_value=mock_media_repo),
+            patch("services.media_service.ImageBinaryRepository", return_value=mock_bin_repo),
+        ):
+            zip_path = asyncio.run(fxt_media_service.export_dataset(project_id=fxt_project.id))
+
+        try:
+            with zipfile.ZipFile(zip_path) as archive:
+                assert sorted(archive.namelist()) == ["anomalous/b.png", "normal/a.jpg"]
+                assert archive.read("normal/a.jpg") == b"normal"
+                assert archive.read("anomalous/b.png") == b"anomalous"
+        finally:
+            zip_path.unlink()
