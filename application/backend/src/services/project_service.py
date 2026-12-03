@@ -9,6 +9,7 @@ from db import get_async_db_session_ctx
 from pydantic_models import Project, ProjectList, ProjectUpdate
 from pydantic_models.base import Pagination
 from repositories import ProjectRepository
+from repositories.binary_repo import AlignmentBinaryRepository
 from services import ConfigurationService
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.job_service import JobService
@@ -124,5 +125,11 @@ class ProjectService:
 
         # Cleanup Videos
         await VideoService.cleanup_project_videos(project_id)
+
+        # Cleanup the CAD and alignment settings
+        try:
+            await AlignmentBinaryRepository(project_id).delete_project_folder()
+        except Exception as e:
+            logger.warning(f"Failed to cleanup alignment files for project {project_id}: {e}")
 
         logger.success(f"Deleted project {project_id} from database and filesystem.")

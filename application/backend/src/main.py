@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from api.endpoints.active_pipeline_endpoints import router as active_pipeline_router
+from api.endpoints.alignment_endpoints import router as alignment_router
 from api.endpoints.capture_endpoints import router as capture_router
 from api.endpoints.job_endpoints import job_router
 from api.endpoints.media_endpoints import media_router
@@ -59,6 +60,7 @@ app.add_middleware(
 app.include_router(project_router)
 app.include_router(job_router)
 app.include_router(media_router)
+app.include_router(alignment_router)
 app.include_router(model_router)
 app.include_router(pipeline_router)
 app.include_router(active_pipeline_router)

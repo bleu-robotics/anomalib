@@ -23,6 +23,8 @@ class ProgressSyncParams:
         self.test_summary: str | None = None
         # How the training ended, if not after all the epochs with the weights of the last one
         self.training_summary: str | None = None
+        # How many images were aligned with the CAD, if the project aligns its images
+        self.alignment_summary: str | None = None
         self._lock = threading.Lock()
         self.cancel_training_event = threading.Event()
 

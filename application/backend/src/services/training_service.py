@@ -25,6 +25,7 @@ from pydantic_models import Job, JobStatus, JobType, Model
 from pydantic_models.job import RotationAugmentation, TrainingOptions, TrainJobPayload
 from repositories.binary_repo import ModelBinaryRepository
 from services import ModelService
+from services.alignment_service import AlignmentService
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.job_service import JobService
 from services.system_service import SystemService
@@ -133,6 +134,7 @@ class TrainingService:
 
             # Use the context manager from DatasetSnapshotService to prepare data
             async with DatasetSnapshotService.use_snapshot_as_folder(snapshot_id, project_id) as dataset_root:
+                aligned = await cls._align_dataset(project_id, dataset_root, synchronization_parameters)
                 # Use asyncio.to_thread to keep event loop responsive
                 # TODO: Consider ProcessPoolExecutor for true parallelism with multiple jobs
                 trained_model = await asyncio.to_thread(
@@ -152,6 +154,8 @@ class TrainingService:
 
             if trained_model is None:
                 raise ValueError("Training failed - model is None")
+            if aligned:
+                AlignmentService.copy_to_model(project_id, trained_model.id)
 
             return await model_service.create_model(trained_model)
         except Exception as e:
@@ -183,7 +187,14 @@ class TrainingService:
                 logger.success(f"Successfully trained model: `{model_name}`")
                 details = [f"Augmented with {payload.rotation}."] if payload.rotation else []
                 details.extend(
-                    filter(None, [synchronization_parameters.training_summary, synchronization_parameters.test_summary])
+                    filter(
+                        None,
+                        [
+                            synchronization_parameters.alignment_summary,
+                            synchronization_parameters.training_summary,
+                            synchronization_parameters.test_summary,
+                        ],
+                    )
                 )
                 await job_service.update_job_status(
                     job_id=job.id,
@@ -197,6 +208,24 @@ class TrainingService:
             # If training failed (model not created), it will delete if no other model uses it.
             if snapshot_id:
                 await DatasetSnapshotService.delete_snapshot_if_unused(snapshot_id=snapshot_id, project_id=project_id)
+
+    @staticmethod
+    async def _align_dataset(
+        project_id: UUID, dataset_root: str, synchronization_parameters: ProgressSyncParams
+    ) -> bool:
+        """Replace the dataset's images by their aligned views, if the project aligns its images."""
+        if not AlignmentService.get_settings(project_id).is_ready:
+            return False
+        synchronization_parameters.message = "Aligning images with the CAD"
+        kept, removed = await asyncio.to_thread(
+            AlignmentService.align_dataset_folder, AlignmentService.folder(project_id), dataset_root
+        )
+        if kept == 0:
+            raise ValueError("No image of the dataset could be aligned with the CAD")
+        synchronization_parameters.alignment_summary = f"Aligned {kept} images with the CAD" + (
+            f", {removed} not aligned were left out." if removed else "."
+        )
+        return True
 
     @staticmethod
     def _move_artifact(src_dir: Path, dest_dir: Path, file_name: str) -> None:

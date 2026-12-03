@@ -15,6 +15,7 @@ class PredictionLabel(StrEnum):
 
     NORMAL = "Normal"
     ANOMALOUS = "Anomalous"
+    NOT_INSPECTED = "Not inspected"  # the part could not be aligned with its CAD
 
 
 class Model(BaseIDNameModel):

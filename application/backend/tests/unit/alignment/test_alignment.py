@@ -125,3 +125,16 @@ def test_starts_at_the_guessed_distance_and_keeps_poses_within_its_range(cad, gu
     assert g.z_range() == pytest.approx((178.5, 241.5))
     assert all(t[2] == pytest.approx(210.0, abs=0.5) for _, t in starts)
     assert fit is None
+
+
+def test_to_photo_carries_a_map_of_the_aligned_view_back_onto_the_part(cad, guess):
+    view = StandardView(cad, guess, distance=170.0)
+    image, mask = photo(cad, guess, T)
+    fit = Fit(guess, T, 1.0, 1.0)
+    _, valid = view.redraw(image, fit, F, mask)
+
+    back = view.to_photo(valid.astype(np.float32), fit, F, WIDTH, HEIGHT)
+
+    assert back.shape == (HEIGHT, WIDTH)
+    assert (back[~mask] == 0).all()
+    assert (back[mask] > 0.5).mean() > 0.8  # all but the trimmed rim

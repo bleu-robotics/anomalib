@@ -31,6 +31,7 @@ from pydantic_models.model import ExportParameters
 from repositories import JobRepository, ModelRepository
 from repositories.binary_repo import ModelBinaryRepository, ModelExportBinaryRepository
 from services import ResourceNotFoundError
+from services.alignment_service import AlignmentService, cached_aligner
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.exceptions import DeviceNotFoundError, ResourceType
 from services.system_service import SystemService
@@ -345,16 +346,26 @@ class ModelService:
         # Run entire prediction pipeline in a single thread
         # This includes image processing, model inference, and result processing
         response_data = await asyncio.to_thread(
-            cls._run_prediction_pipeline, inference_model, image_bytes, model.architecture
+            cls._run_prediction_pipeline,
+            inference_model,
+            image_bytes,
+            model.architecture,
+            AlignmentService.model_folder(model.project_id, model.id),
         )
 
         return PredictionResponse(**response_data)
 
     @staticmethod
     def _run_prediction_pipeline(
-        inference_model: OpenVINOInferencer | CudaInferencer, image_bytes: bytes, architecture: str
+        inference_model: OpenVINOInferencer | CudaInferencer,
+        image_bytes: bytes,
+        architecture: str,
+        alignment_folder: str | None = None,
     ) -> dict:
-        """Run the complete prediction pipeline in a single thread."""
+        """Run the complete prediction pipeline in a single thread.
+
+        With an alignment folder (a model trained on aligned images), the image is aligned with the CAD first: the
+        model sees the part's aligned view, and its anomaly map is carried back onto the image."""
         # Process image
         npd = np.frombuffer(image_bytes, np.uint8)
         numpy_image = cv2.imdecode(npd, -1)
@@ -366,6 +377,18 @@ class ModelService:
             conversion = cv2.COLOR_BGRA2RGB if numpy_image.shape[-1] == 4 else cv2.COLOR_BGR2RGB
             numpy_image = cv2.cvtColor(numpy_image, conversion)
 
+        alignment = None
+        if alignment_folder is not None:
+            aligner = cached_aligner(alignment_folder, numpy_image.shape[0])
+            alignment = aligner.find(numpy_image)
+            if alignment.image is None:
+                return {
+                    "anomaly_map": _blank_png(*numpy_image.shape[:2]),
+                    "label": PredictionLabel.NOT_INSPECTED,
+                    "score": 0.0,
+                }
+            photo, numpy_image = numpy_image, alignment.image
+
         # Run prediction
         pred = inference_model.predict(resize_to_input(numpy_image, architecture))
 
@@ -375,6 +398,10 @@ class ModelService:
 
         arr = pred.anomaly_map.squeeze()  # Remove dimensions of size 1
         arr = pad_to_full_image(arr, architecture)  # Some models only see the center of the image
+        if alignment is not None:
+            # back onto the image, the background filled in the aligned view left out
+            arr = cv2.resize(arr.astype(np.float32), alignment.valid.shape[::-1]) * alignment.valid
+            arr = aligner.view.to_photo(arr, alignment.fit, aligner.f, photo.shape[1], photo.shape[0])
         arr_scaled = (arr * 255).astype(np.uint8)  # Scale to 0-255 and convert to uint8
         # convert to color map
         heatmap = cv2.applyColorMap(arr_scaled, cv2.COLORMAP_JET)
@@ -397,3 +424,10 @@ class ModelService:
         score = float(pred.pred_score.item())
 
         return {"anomaly_map": im_base64, "label": label, "score": score}
+
+
+def _blank_png(height: int, width: int) -> str:
+    """A transparent PNG: the anomaly map of an image that was not inspected."""
+    with io.BytesIO() as buf:
+        Image.fromarray(np.zeros((height, width, 4), np.uint8)).save(buf, format="PNG")
+        return base64.b64encode(buf.getvalue()).decode("utf-8")

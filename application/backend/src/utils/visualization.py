@@ -83,9 +83,16 @@ class Visualizer:
         text_color = (36, 37, 40)
         green = (139, 174, 70)
         red = (255, 86, 98)
-        background_color: tuple[int, int, int] = green if prediction.label == PredictionLabel.NORMAL else red
+        grey = (190, 190, 190)
+        background_color = {PredictionLabel.NORMAL: green, PredictionLabel.NOT_INSPECTED: grey}.get(
+            prediction.label, red
+        )
         try:
-            label_text = f"{prediction.label.value} {int(prediction.score * 100)}%"
+            label_text = (
+                prediction.label.value
+                if prediction.label == PredictionLabel.NOT_INSPECTED
+                else f"{prediction.label.value} {int(prediction.score * 100)}%"
+            )
             result = base_image.copy()
             font = cv2.FONT_HERSHEY_SIMPLEX
             (text_w, text_h), _ = cv2.getTextSize(label_text, font, font_scale, thickness)

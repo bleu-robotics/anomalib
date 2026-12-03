@@ -28,6 +28,7 @@ class FileType(StrEnum):
     SNAPSHOTS = "snapshots"
     MODEL_EXPORTS = "model_exports"
     VIDEOS = "videos"
+    ALIGNMENT = "alignment"
 
 
 class BinaryRepository(metaclass=abc.ABCMeta):
@@ -269,3 +270,13 @@ class ModelExportBinaryRepository(BinaryRepository):
         compression_suffix = f"_{export_params.compression.value}" if export_params.compression else ""
         filename = f"{model_name}_{export_params.format.value}{compression_suffix}.zip"
         return self.get_full_path(filename)
+
+
+class AlignmentBinaryRepository(BinaryRepository):
+    """A project's CAD and alignment settings."""
+
+    def __init__(self, project_id: str | UUID):
+        super().__init__(project_id=project_id, file_type=FileType.ALIGNMENT)
+
+    def get_full_path(self, filename: str) -> str:
+        return os.path.join(self.project_folder_path, filename)

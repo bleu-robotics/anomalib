@@ -88,3 +88,19 @@ class StandardView:
         valid = np.zeros((self.size, self.size), bool)
         valid[v[ok], u[ok]] = True
         return out, valid
+
+    def to_photo(self, values: np.ndarray, fit: Fit, f: float, width: int, height: int) -> np.ndarray:
+        """A map of the standard view (size x size) carried back onto the photo, 0 off the part: each photo pixel of
+        the CAD at the fitted pose takes the value of the same point of the CAD in the standard view."""
+        m, z = self.cad.render(fit.R, fit.t, f, width, height)
+        v, u = np.where(m)
+        zz = z[v, u]
+        X = np.stack([(u - (width - 1) / 2) / f * zz, (v - (height - 1) / 2) / f * zz, zz], 1)
+        X0 = (X - fit.t) @ fit.R @ self.rotation.T + self.t  # photo camera -> CAD -> standard camera
+        c = (self.size - 1) / 2
+        sx = (X0[:, 0] / X0[:, 2] * self.f + c).astype(np.float32)
+        sy = (X0[:, 1] / X0[:, 2] * self.f + c).astype(np.float32)
+        sampled = cv2.remap(values.astype(np.float32), sx[:, None], sy[:, None], cv2.INTER_LINEAR, borderValue=0)
+        out = np.zeros((height, width), np.float32)
+        out[v, u] = sampled[:, 0]
+        return out
