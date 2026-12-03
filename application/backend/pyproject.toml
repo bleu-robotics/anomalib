@@ -185,6 +185,7 @@ filterwarnings = [
 
 [tool.ruff.lint.per-file-ignores]
 "*test*.py" = ["S", "ANN", "D", "ARG", "PLR"]
+"{src,tests/unit}/alignment/*.py" = ["N803"]  # the maths' names: rotation R, Jacobian J
 
 [tool.ruff.lint.isort]
 split-on-trailing-comma = false
