@@ -44,11 +44,13 @@ class Aligner:
         min_score: float = 0.65,
         z_range: tuple[float, float] = (0.0, np.inf),
         fallback: bool = True,
+        mask_with_region: bool = False,
     ) -> None:
         """f: the camera's focal length in pixels; z_range: the working distance in mm, unless the guess has one;
-        fallback: search every orientation when no pose near the guess is good enough."""
+        fallback: search every orientation when no pose near the guess is good enough; mask_with_region: also fill
+        what the region found by SAM leaves out of the part in the redraw."""
         self.cad, self.f, self.view, self.regions, self.guess = cad, f, view, regions, guess
-        self.min_score, self.fallback = min_score, fallback
+        self.min_score, self.fallback, self.mask_with_region = min_score, fallback, mask_with_region
         self.z_range = (guess.z_range() if guess is not None else None) or z_range
 
     def _usable(self, mask: np.ndarray) -> bool:
@@ -114,7 +116,9 @@ class Aligner:
         if fit.score < self.min_score or not self.z_range[0] <= fit.t[2] <= self.z_range[1]:
             return Alignment(Status.NOT_INSPECTED, fit, region, times=times)
         t0 = time.perf_counter()
-        out, valid = self.view.redraw(image, fit, self.f, region)
+        # the CAD alone says what is the part: SAM's outline would grey real part pixels where it misses them
+        mask = region if self.mask_with_region else np.ones(image.shape[:2], bool)
+        out, valid = self.view.redraw(image, fit, self.f, mask)
         times["redraw"] = time.perf_counter() - t0
         return Alignment(Status.ALIGNED, fit, region, out, valid, times)
 

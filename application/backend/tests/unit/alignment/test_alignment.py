@@ -138,3 +138,17 @@ def test_to_photo_carries_a_map_of_the_aligned_view_back_onto_the_part(cad, gues
     assert back.shape == (HEIGHT, WIDTH)
     assert (back[~mask] == 0).all()
     assert (back[mask] > 0.5).mean() > 0.8  # all but the trimmed rim
+
+
+@pytest.mark.parametrize(("mask_with_region", "kept"), [(False, 1.0), (True, 0.5)])
+def test_the_cad_alone_decides_what_is_the_part_unless_asked(cad, guess, mask_with_region, kept):
+    image, mask = photo(cad, guess, T)
+    half = mask.copy()
+    half[:, : WIDTH // 2 + 12] = False  # SAM missed the left of the part
+    aligner = _aligner(cad, guess, [half])
+    aligner.mask_with_region = mask_with_region
+
+    result = aligner._finish(image, Fit(guess, T, 1.0, 1.0), [half], {})
+    full = aligner._finish(image, Fit(guess, T, 1.0, 1.0), [mask], {})
+
+    assert result.valid.sum() / full.valid.sum() == pytest.approx(kept, abs=0.2)
