@@ -454,8 +454,24 @@ class TestModelService:
         ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue(), "patchcore")
 
         predicted_image = fxt_openvino_inferencer.predict.call_args.args[0]
-        assert predicted_image.shape == (4, 4, 3)
+        assert predicted_image.shape[2] == 3
         assert tuple(predicted_image[0, 0]) == color
+
+    @pytest.mark.parametrize(("architecture", "size"), [("patchcore", (256, 256)), ("dinomaly", (448, 448))])
+    def test_run_prediction_pipeline_predicts_on_images_of_the_model_input_size(
+        self, fxt_openvino_inferencer, architecture, size
+    ):
+        """Exported models resize images without antialiasing, which raises scores: images must come resized."""
+        buffer = BytesIO()
+        Image.new("RGB", (640, 480)).save(buffer, format="PNG")
+        prediction = fxt_openvino_inferencer.predict.return_value
+        prediction.anomaly_map = np.zeros((1, *size))
+        prediction.pred_label.item.return_value = 0
+        prediction.pred_score.item.return_value = 0.1
+
+        ModelService._run_prediction_pipeline(fxt_openvino_inferencer, buffer.getvalue(), architecture)
+
+        assert fxt_openvino_inferencer.predict.call_args.args[0].shape == (*size, 3)
 
     def test_run_prediction_pipeline_places_cropped_anomaly_map(self, fxt_openvino_inferencer):
         """Dinomaly only sees the center of the image, so its anomaly map must not be stretched over all of it."""
