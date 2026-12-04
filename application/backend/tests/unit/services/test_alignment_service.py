@@ -137,9 +137,9 @@ def test_a_part_that_is_not_aligned_is_not_inspected():
 
 
 def test_the_model_sees_the_aligned_view_and_its_map_comes_back_onto_the_image():
-    view = np.full((16, 16, 3), 5, np.uint8)
+    view = np.full((256, 256, 3), 5, np.uint8)  # the model's input size, so it is passed on as is
     aligner = MagicMock(f=616.0)
-    aligner.find.return_value = SimpleNamespace(image=view, valid=np.ones((16, 16), bool), fit="pose")
+    aligner.find.return_value = SimpleNamespace(image=view, valid=np.ones((256, 256), bool), fit="pose")
     aligner.view.to_photo.side_effect = lambda arr, fit, f, w, h: np.full((h, w), 0.5, np.float32)
     model = MagicMock()
     model.predict.return_value = SimpleNamespace(
