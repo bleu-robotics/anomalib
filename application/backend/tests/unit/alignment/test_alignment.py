@@ -65,6 +65,33 @@ def test_redraw_of_the_standard_view_itself_keeps_its_pixels(cad, guess):
     assert (out[~valid] == FILL).all()
 
 
+def _hidden(view, R):
+    """Pixels of the part the redraw keeps from a photo at pose R, and those it hides (inside the trim)."""
+    image, mask = photo(view.cad, R, T)
+    _, valid = view.redraw(image, Fit(R, T, 1.0, 1.0), F, mask)
+    (v, u), _, keep, _ = view._drawn
+    return valid, ~valid[v, u] & keep[v, u]
+
+
+@pytest.mark.parametrize("slope", [2.0, 0.0])
+def test_redraw_of_faces_seen_edge_on_does_not_flip_with_the_pose(cad, guess, slope):
+    view = StandardView(cad, guess, distance=170.0, hidden_slope=slope)
+    straight, _ = _hidden(view, np.eye(3))  # the frame's sides are seen exactly edge-on
+    tilted, _ = _hidden(view, rodrigues([np.radians(0.4), 0, 0]))
+    flipped = (straight ^ tilted).sum()
+    if slope:
+        assert flipped < 20
+    else:  # a fixed depth tolerance: a fraction of a degree hides whole faces
+        assert flipped > 500
+
+
+def test_redraw_still_hides_what_the_part_hides(cad, guess):
+    R = rodrigues([np.radians(-40), 0, 0])  # the block on top hides part of the frame
+    _, hidden = _hidden(StandardView(cad, guess, distance=170.0), R)
+    _, hidden_fixed = _hidden(StandardView(cad, guess, distance=170.0, hidden_slope=0.0), R)
+    assert hidden.sum() > 0.85 * hidden_fixed.sum() > 1000
+
+
 def test_redraw_fills_what_the_region_leaves_out(cad, guess):
     view = StandardView(cad, guess, distance=170.0)
     image, _ = photo(cad, guess, T)

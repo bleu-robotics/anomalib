@@ -29,6 +29,7 @@ class StandardView:
     size: int = 448
     coverage: float = 0.78
     trim: float = 3.0  # px cut next to the background
+    hidden_slope: float = 2.0  # photo px of pose error the visibility test allows for, see `redraw`
 
     @property
     def t(self) -> np.ndarray:
@@ -39,15 +40,16 @@ class StandardView:
         return self.coverage * self.size * self.distance / self.cad.extent
 
     @cached_property
-    def _drawn(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(pixels v, u of the part, their camera points (N, 3), the pixels kept after the trim)."""
-        m, z = self.cad.render(self.rotation, self.t, self.f, self.size, self.size)
+    def _drawn(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """(pixels v, u of the part, their camera points (N, 3), the pixels kept after the trim, the CAD's normals at
+        these points (N, 3), in the CAD's frame)."""
+        m, z, normals = self.cad.render(self.rotation, self.t, self.f, self.size, self.size, normals=True)
         v, u = np.where(m)
         zz = z[v, u]
         c = (self.size - 1) / 2
         points = np.stack([(u - c) / self.f * zz, (v - c) / self.f * zz, zz], 1)
         keep = cv2.distanceTransform(m.astype(np.uint8), cv2.DIST_L2, 5) > self.trim
-        return np.stack([v, u]), points, keep
+        return np.stack([v, u]), points, keep, normals[v, u]
 
     def redraw(  # noqa: PLR0914
         self, image: np.ndarray, fit: Fit, f: float, region: np.ndarray, hidden_tolerance: float | None = 1.0
@@ -55,8 +57,11 @@ class StandardView:
         """(the part in the standard view, RGB, the pixels that come from the photo).
 
         hidden_tolerance: a point is hidden in the photo when the CAD is more than this (mm) in front of it along the
-        photo's ray; None: no point is hidden."""
-        (v, u), points, keep = self._drawn
+        photo's ray; None: no point is hidden. The tolerance grows with how steeply the photo sees the point's surface,
+        by the depth that surface spans over `hidden_slope` photo pixels: a surface seen edge-on is hidden or not
+        depending on a fraction of a degree of pose, so it is never hidden, and the redraw is the same from one
+        photo of the part to the next (slope-scaled depth bias)."""
+        (v, u), points, keep, normals = self._drawn
         h, w = image.shape[:2]
         X = (points - self.t) @ self.rotation @ fit.R.T + fit.t  # standard camera -> CAD -> photo camera
         px = X[:, 0] / X[:, 2] * f + (w - 1) / 2
@@ -67,7 +72,12 @@ class StandardView:
         else:
             d = np.stack([(px - (w - 1) / 2) / f, (py - (h - 1) / 2) / f, np.ones_like(px)], 1)
             near, _ = self.cad.cast(np.broadcast_to((-fit.R.T @ fit.t), d.shape), d @ fit.R)
-            visible = X[:, 2] - near < hidden_tolerance
+            ray = X / np.linalg.norm(X, axis=1, keepdims=True)
+            cos = np.abs(np.einsum("ij,ij->i", normals @ fit.R.T, ray)).clip(1e-6, 1.0)
+            slope = np.zeros((self.size, self.size), np.float32)
+            slope[v, u] = np.sqrt(1 - cos**2) / cos  # depth change per unit of sideways shift on the surface
+            slope = cv2.dilate(slope, np.ones((3, 3), np.uint8))[v, u]  # the steeper side of a crease
+            visible = X[:, 2] - near < hidden_tolerance + self.hidden_slope * X[:, 2] / f * slope
         inside = (px >= 0) & (py >= 0) & (px < w) & (py < h)
 
         # region widened by 2 px at 480 lines, so that the segmentation's own outline does not cut the part
