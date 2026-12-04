@@ -34,7 +34,7 @@ from services import ResourceNotFoundError
 from services.dataset_snapshot_service import DatasetSnapshotService
 from services.exceptions import DeviceNotFoundError, ResourceType
 from services.system_service import SystemService
-from utils.center_crop import pad_to_full_image
+from utils.center_crop import pad_to_full_image, resize_to_input
 from utils.cuda_inferencer import CudaInferencer, release_cuda_memory
 from utils.model_variants import resolve_model_variant
 
@@ -367,7 +367,7 @@ class ModelService:
             numpy_image = cv2.cvtColor(numpy_image, conversion)
 
         # Run prediction
-        pred = inference_model.predict(numpy_image)
+        pred = inference_model.predict(resize_to_input(numpy_image, architecture))
 
         # Process anomaly map
         if pred.anomaly_map is None:
